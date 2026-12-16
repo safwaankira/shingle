@@ -117,6 +117,8 @@ Flows:
 - 2026-12-16 — R1 started — Teammate reviewing gno/ before any deploy.
 - 2026-12-16 — R1 result — trust 6/10 — 4 high (operator could lock out deployer; U+2028/9 escaping; link/image injection via Blockquote; uncapped fields + deposit drain), 7 medium, 3 low; gpao check clean — next: tasks/R1-fix.md, then T04.
 - 2026-12-16 — R1-fix round 1 — all 14 reproduced, fixed, tested (125 PASS); Render("") gas 9.3M→1.3M, agent-card 30.7M→0.33M, draft storage 5,013→3,755 B — next: Teammate re-review (round 2).
+- 2026-12-16 — R1 round 2 — trust 8/10, no high issues; 3 low leftovers + partials → tasks/R1-fix2.md; draft requests cap lowered to 5/day (≈7.7 KB deposit each).
+- 2026-12-16 — T05 round 1 — score 8.5 — stdlib-only gateway, 37 tests (+race), 18 recorded fixtures; mainnet wugnot → UNVERIFIED 9 skills; local VERIFIED/DRAFT/APPROVED all resolve. Notes: registry route is `card/<path after gno.land/r/>`; first mainnet RPC call after start can take ~6 s → warm-up on boot + Fly min 1 machine in T09.
 
 ## Open questions for the user
 - Mainnet GNOT: ~20 GNOT to g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9.
