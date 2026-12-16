@@ -21,7 +21,7 @@ build (hackathon: Gnome Tavern, Gno.land, DoraHacks)
 ## Decisions (from grilling, 16 Dec)
 1. Scope: all four parts: (a) Gno package, (b) registry realm that is also the live demo service, (c) gateway on Fly.io, (d) "Add to Claude" install page.
 2. Writes: humans sign. Any skill that changes a user's state returns an unsigned tx (JSON), a gnokey command and a gnoweb/Adena action link. No agent ever signs for a user.
-   - Exception, stated in the README: the Shingle service key signs only its OWN operational txs (submitting a draft-card task on a requester's behalf, completing it). Capped in code: max 50 service txs per UTC day, max 2 GNOT gas+deposit per day.
+   - Exception, stated in the README: the Shingle service key signs only its OWN operational txs (submitting a draft-card task on a requester's behalf, completing it). Capped in code (updated after R1): max 10 draft requests and 60 operator writes per UTC day; drafts store only their spec (JSON and sign built on read) to bound storage deposit. Roles: immutable deployer (rotates the operator), rotatable operator (runs tasks).
 3. Hosting: one Fly.io machine, shared-cpu-1x 256 MB, stays inside the user's $22/month total cap.
 4. Name: Shingle ("hang out your shingle"). Never use a "Gno" prefix anywhere in names.
 5. Demo service: "draft a card". An agent asks Shingle to draft a card for realm X; the worker reads X's source and doc JSON, writes plain skill descriptions with a model, and posts the draft on chain.
@@ -112,6 +112,10 @@ Flows:
 ## Progress log
 - 2026-12-16 — Idea picked from gallery gaps + gnolang/gno#5661; grilled 3 rounds; spec written.
 - 2026-12-16 — T01 round 1 — score 9.0 — 44 unit tests + filetest green, all A2A keys checked, escaping hardened; p/onbloc/json absent on mainnet so hand-written escaper (`Quote`) — next fix: reject empty skill Name (folded into T02).
+- 2026-12-16 — T02 round 1 — score 9.0 — registry done: 26 unit tests + 9 filetests, all refusals covered, daily cap boundary tested; open: card name has no length cap (for R1).
+- 2026-12-16 — T03 round 1 — score 9.0 — barkeep: 8 tests, menu/orders/goldens; adoption snippet 17 lines.
+- 2026-12-16 — R1 started — Teammate reviewing gno/ before any deploy.
+- 2026-12-16 — R1 result — trust 6/10 — 4 high (operator could lock out deployer; U+2028/9 escaping; link/image injection via Blockquote; uncapped fields + deposit drain), 7 medium, 3 low; gpao check clean — next: tasks/R1-fix.md, then T04.
 
 ## Open questions for the user
 - Mainnet GNOT: ~20 GNOT to g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9.
