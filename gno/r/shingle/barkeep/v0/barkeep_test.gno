@@ -72,3 +72,10 @@ func newTreeWith(os ...*order) *avl.Tree {
 	}
 	return tr
 }
+
+func TestOwnCardCached(t *testing.T) {
+	uassert.Equal(t, card.JSON(), cardJSON)
+	uassert.Equal(t, card.Sign("VERIFIED"), cardSign)
+	uassert.Equal(t, cardJSON, Render("agent-card"))
+	uassert.True(t, strings.HasPrefix(Render(""), cardSign))
+}

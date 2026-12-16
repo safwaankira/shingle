@@ -34,7 +34,7 @@ func main(cur realm) {
 //
 // **VERIFIED**
 //
-// > A tiny tavern counter: read the menu, place an order. Example of a realm hanging out its Shingle.
+// > A tiny tavern counter: read the menu, place an order\. Example of a realm hanging out its Shingle\.
 //
 // ## Menu
 //
@@ -76,7 +76,7 @@ func main(cur realm) {
 //
 // **VERIFIED**
 //
-// > A tiny tavern counter: read the menu, place an order. Example of a realm hanging out its Shingle.
+// > A tiny tavern counter: read the menu, place an order\. Example of a realm hanging out its Shingle\.
 //
 // ## Menu
 //

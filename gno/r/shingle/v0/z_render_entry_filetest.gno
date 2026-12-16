@@ -54,7 +54,7 @@ func main(cur realm) {
 //
 // **DRAFT**
 //
-// > Drinks | food.
+// > Drinks | food\.
 // > \# not a heading
 //
 // ## Menu
@@ -73,7 +73,7 @@ func main(cur realm) {
 //
 // **APPROVED**
 //
-// > Drinks | food.
+// > Drinks | food\.
 // > \# not a heading
 //
 // ## Menu

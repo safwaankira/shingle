@@ -40,7 +40,7 @@ func main() {
 //
 // **VERIFIED**
 //
-// > A tiny tavern "menu" realm | ask for the menu, or order a drink.
+// > A tiny tavern "menu" realm | ask for the menu, or order a drink\.
 //
 // ## Menu
 //

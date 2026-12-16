@@ -3,9 +3,11 @@
 // path approve or replace them, and tracks "draft a card" requests as A2A
 // tasks.
 //
-// One operator address acts as both the service key (RequestDraft) and the
-// worker key (ClaimTask, CompleteDraft, FailTask). Only the operator can hand
-// the role to another address.
+// Two roles: an immutable deployer address, and a rotatable operator that
+// acts as both the service key (RequestDraft) and the worker key (ClaimTask,
+// CompleteDraft, FailTask). Only the deployer can hand the operator role to
+// another address, so a lost or compromised operator key can always be
+// replaced.
 package shingle
 
 import (
@@ -27,7 +29,7 @@ const (
 	realmPrefix   = "gno.land/r/"
 	maxPathLen    = 200
 	maxSpecLines  = 32
-	maxSpecBytes  = 12 * 1024
+	maxSpecBytes  = 4096
 	maxReasonLen  = 200
 	dailyCap      = 50
 	maxOpenTasks  = 100
@@ -38,17 +40,21 @@ const (
 	statusApproved = "approved"
 )
 
-// Entry is a stored card for one realm path.
+// Entry is a stored card for one realm path. Only the source of truth is
+// stored; the card JSON and sign are built on read.
 type Entry struct {
-	Name, Description, SkillsSpec, JSON, Sign string
-	Status                                    string // "draft" | "approved"
-	TaskID                                    uint64
-	ApprovedBy                                address
-	UpdatedHeight                             int64
+	Name, Description, SkillsSpec string
+	Status                        string // "draft" | "approved"
+	TaskID                        uint64
+	ApprovedBy                    address
+	UpdatedHeight                 int64
 }
 
+// deployer can rotate the operator. It never changes.
+const deployer address = "g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9"
+
 var (
-	operator address = "g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9"
+	operator = deployer
 
 	tasks  = shingle.NewTaskBook(maxOpenTasks)
 	drafts = avl.NewTree() // realm path -> *Entry
@@ -60,14 +66,17 @@ var (
 
 	nDraft, nApproved int
 
-	card *shingle.Card
+	card               *shingle.Card
+	cardJSON, cardSign string // own card, built once in init
+	chainID            string // captured in init: read-only calls may not see it
 )
 
 func init() {
+	chainID = runtime.ChainID()
 	card = shingle.NewCard(
 		"Shingle",
 		"Drafts, stores and approves A2A agent cards for Gno realms. Ask Shingle to draft a card for any realm; the address in the realm's path can approve it.",
-		cardVersion, selfPath, runtime.ChainID(), interfaceURL,
+		cardVersion, selfPath, chainID, interfaceURL,
 	)
 	card.AddSkill(shingle.Skill{
 		ID: "draft_card", Name: "Draft a card",
@@ -105,18 +114,27 @@ func init() {
 			{Name: "spec", Type: "string"},
 		},
 	})
+	cardJSON = card.JSON()
+	cardSign = card.Sign("VERIFIED")
 }
 
 // ---- roles ----
+
+// Deployer returns the address that can rotate the operator.
+func Deployer() address {
+	return deployer
+}
 
 // Operator returns the service/worker address.
 func Operator() address {
 	return operator
 }
 
-// SetOperator hands the operator role to addr. Only the current operator.
+// SetOperator hands the operator role to addr. Only the deployer.
 func SetOperator(cur realm, addr address) {
-	assertOperator(cur)
+	if cur.Previous().Address() != deployer {
+		panic("shingle: deployer only")
+	}
 	if !addr.IsValid() {
 		panic("shingle: invalid address")
 	}
@@ -175,7 +193,7 @@ func CompleteDraft(cur realm, id uint64, name, description, spec string) {
 		panic("shingle: task is not a draft_card task")
 	}
 	realmPath := t.Input
-	c := buildCard(realmPath, name, description, spec)
+	buildCard(realmPath, name, description, spec) // validate only
 	old := getEntry(realmPath)
 	if old != nil && old.Status == statusApproved {
 		panic("shingle: already approved")
@@ -187,7 +205,6 @@ func CompleteDraft(cur realm, id uint64, name, description, spec string) {
 	}
 	putEntry(realmPath, old, &Entry{
 		Name: name, Description: description, SkillsSpec: spec,
-		JSON: c.JSON(), Sign: c.Sign("DRAFT"),
 		Status: statusDraft, TaskID: id, UpdatedHeight: h,
 	})
 }
@@ -215,12 +232,10 @@ func Approve(cur realm, realmPath string) {
 	if e == nil || e.Status != statusDraft {
 		panic("shingle: no draft to approve")
 	}
-	c := buildCard(realmPath, e.Name, e.Description, e.SkillsSpec)
 	nDraft--
 	nApproved++
 	putEntry(realmPath, e, &Entry{
 		Name: e.Name, Description: e.Description, SkillsSpec: e.SkillsSpec,
-		JSON: e.JSON, Sign: c.Sign("APPROVED"),
 		Status: statusApproved, TaskID: e.TaskID, ApprovedBy: caller,
 		UpdatedHeight: runtime.ChainHeight(),
 	})
@@ -232,7 +247,7 @@ func Approve(cur realm, realmPath string) {
 func Replace(cur realm, realmPath, name, description, spec string) {
 	validatePath(realmPath)
 	caller := assertPathOwner(cur, realmPath)
-	c := buildCard(realmPath, name, description, spec)
+	buildCard(realmPath, name, description, spec) // validate only
 	old := getEntry(realmPath)
 	if old == nil {
 		nApproved++
@@ -242,7 +257,6 @@ func Replace(cur realm, realmPath, name, description, spec string) {
 	}
 	putEntry(realmPath, old, &Entry{
 		Name: name, Description: description, SkillsSpec: spec,
-		JSON: c.JSON(), Sign: c.Sign("APPROVED"),
 		Status: statusApproved, ApprovedBy: caller,
 		UpdatedHeight: runtime.ChainHeight(),
 	})
@@ -265,7 +279,7 @@ func assertPathOwner(cur realm, realmPath string) address {
 // CardJSON returns the stored card JSON for realmPath, or "".
 func CardJSON(realmPath string) string {
 	if e := getEntry(realmPath); e != nil {
-		return e.JSON
+		return entryCard(realmPath, e).JSON()
 	}
 	return ""
 }
@@ -361,6 +375,12 @@ func mustTask(id uint64) shingle.Task {
 	return t
 }
 
+// entryCard rebuilds the card for a stored entry. The entry was validated
+// by buildCard when it was written.
+func entryCard(realmPath string, e *Entry) *shingle.Card {
+	return buildCard(realmPath, e.Name, e.Description, e.SkillsSpec)
+}
+
 func getEntry(realmPath string) *Entry {
 	v := drafts.Get(realmPath)
 	if v == nil {
@@ -443,7 +463,7 @@ func buildCard(realmPath, name, description, spec string) *shingle.Card {
 	if len(lines) > maxSpecLines {
 		panic("shingle: spec has more than " + strconv.Itoa(maxSpecLines) + " lines")
 	}
-	c := shingle.NewCard(name, description, cardVersion, realmPath, runtime.ChainID(), interfaceURL)
+	c := shingle.NewCard(name, description, cardVersion, realmPath, chainID, interfaceURL)
 	for i, line := range lines {
 		f := strings.Split(line, "\t")
 		if len(f) != 5 {

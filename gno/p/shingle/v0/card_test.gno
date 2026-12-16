@@ -253,10 +253,25 @@ func TestQuote(t *testing.T) {
 	uassert.Equal(t, `"a\\b"`, Quote(`a\b`))
 	uassert.Equal(t, `"\n\r\t"`, Quote("\n\r\t"))
 	uassert.Equal(t, `"\u0000\u0001\u001f\u007f"`, Quote("\x00\x01\x1f\x7f"))
-	uassert.Equal(t, `"  "`, Quote("  "))
+	uassert.Equal(t, `"a`+"\\u"+"2028"+"b"+"\\u"+"2029"+`c"`, Quote("a"+string(rune(0x2028))+"b"+string(rune(0x2029))+"c"))
 	uassert.Equal(t, `"héllo ✓"`, Quote("héllo ✓"))
 	uassert.Equal(t, "\"�\"", Quote("\xff"))
 	uassert.Equal(t, `"</script>"`, Quote("</script>"))
+	// a real U+FFFD passes through; mixed clean spans and escapes
+	uassert.Equal(t, "\"a\uFFFDb\"", Quote("a\uFFFDb"))
+	uassert.Equal(t, `"ab\"cd\\ef\u0001gh"`, Quote("ab\"cd\\ef\x01gh"))
+	uassert.Equal(t, "\"x\uFFFDy\uFFFD\uFFFD\"", Quote("x\xc3y\xe2\x80"))
+}
+
+// The output must be pure ASCII for line separators: the bytes E2 80 A8/A9
+// must never appear, whatever the input.
+func TestQuoteNoRawLineSeparators(t *testing.T) {
+	in := "x" + string(rune(0x2028)) + string(rune(0x2029)) + "y"
+	out := Quote(in)
+	uassert.Equal(t, 16, len(out), out)
+	uassert.False(t, strings.Contains(out, string(rune(0x2028))))
+	uassert.False(t, strings.Contains(out, string(rune(0x2029))))
+	uassert.True(t, strings.Contains(out, "\\u"+"2028"+"\\u"+"2029"))
 }
 
 // ---- Sign ----
@@ -266,7 +281,7 @@ func TestSignLayout(t *testing.T) {
 	c.AddSkill(readSkill())
 	c.AddSkill(writeSkill())
 	out := c.Sign("VERIFIED")
-	uassert.True(t, strings.HasPrefix(out, "# Barkeep\n\n**VERIFIED**\n\n> A tiny tavern menu.\n"), out)
+	uassert.True(t, strings.HasPrefix(out, "# Barkeep\n\n**VERIFIED**\n\n> A tiny tavern menu\\.\n"), out)
 	uassert.True(t, strings.Contains(out, "## Menu\n\n| Skill | Kind | Function |\n| --- | --- | --- |\n"), out)
 	uassert.True(t, strings.Contains(out, "| Menu | read | Menu\\(\\) |\n"), out)
 	uassert.True(t, strings.Contains(out, "| Order | write, you sign | Order\\(item string\\) |\n"), out)
@@ -313,4 +328,114 @@ func TestSignEscaping(t *testing.T) {
 	row := lines[len(lines)-2]
 	uassert.Equal(t, 4, strings.Count(row, "|")-strings.Count(row, `\|`), row)
 	uassert.False(t, strings.Contains(row, "F`x`"), row)
+}
+
+// Every link, image, HTML and gnoweb action-link shape in any markdown field
+// must render as plain text.
+func TestSignNoLinksImagesOrHTML(t *testing.T) {
+	attacks := []string{
+		"[x](https://evil)",
+		"![i](data:image/png;base64,AAAA)",
+		"<b>bold</b>",
+		"[Claim](/r/gnoland/wugnot$help&func=Transfer)",
+		"<https://evil.example>",
+	}
+	for _, a := range attacks {
+		desc := "line one\r\n" + a + "\rtail " + a
+		c := NewCard("N "+a, desc, "1", "gno.land/r/x/y", "dev", "https://gw")
+		c.AddSkill(Skill{
+			ID: "e", Name: "S " + a, Description: a, Kind: Write,
+			Function: "F" + a, Params: []Param{{Name: "p" + a, Type: "t" + a}},
+		})
+		out := c.Sign("B " + a)
+		for _, bad := range []string{"](", "![", "<b>", "<https", "wugnot$"} {
+			uassert.False(t, hasUnescaped(out, bad), a+" leaked "+bad+":\n"+out)
+		}
+		// every description line stays inside the blockquote
+		uassert.True(t, strings.Contains(out, "> line one\n> "), out)
+		uassert.True(t, strings.Contains(out, "\n> tail "), out)
+		uassert.False(t, strings.Contains(out, "\r"), out)
+	}
+}
+
+func TestSignDescriptionBlankLine(t *testing.T) {
+	c := NewCard("N", "a\n\nb", "1", "gno.land/r/x/y", "dev", "https://gw")
+	uassert.True(t, strings.Contains(c.Sign("X"), "> a\n>\n> b\n\n## Menu"), c.Sign("X"))
+}
+
+func TestSignNoSkills(t *testing.T) {
+	c := newTestCard()
+	uassert.Equal(t, "# Barkeep\n\n**V**\n\n> A tiny tavern menu\\.\n\n## Menu\n\n| Skill | Kind | Function |\n| --- | --- | --- |\n", c.Sign("V"))
+}
+
+// ---- caps ----
+
+func TestNewCardCaps(t *testing.T) {
+	ok := func(name, ver, path string) func() {
+		return func() { NewCard(name, "d", ver, path, "dev", "https://gw") }
+	}
+	uassert.NotPanics(t, cur, ok(strings.Repeat("n", 100), strings.Repeat("v", 32), strings.Repeat("p", 200)))
+	uassert.PanicsWithMessage(t, cur, "shingle: card name longer than 100 bytes", ok(strings.Repeat("n", 101), "1", "p"))
+	uassert.PanicsWithMessage(t, cur, "shingle: card version longer than 32 bytes", ok("n", strings.Repeat("v", 33), "p"))
+	uassert.PanicsWithMessage(t, cur, "shingle: card realm path longer than 200 bytes", ok("n", "1", strings.Repeat("p", 201)))
+}
+
+func TestAddSkillCaps(t *testing.T) {
+	strs := func(n, size int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = strings.Repeat("x", size)
+		}
+		return out
+	}
+	params := func(n, size int) []Param {
+		out := make([]Param, n)
+		for i := range out {
+			out[i] = Param{Name: strings.Repeat("n", size), Type: "string"}
+		}
+		return out
+	}
+	cases := []struct {
+		msg  string
+		edit func(s *Skill, over bool)
+	}{
+		{"shingle: skill id longer than 64 bytes", func(s *Skill, over bool) { s.ID = strings.Repeat("i", pick(over, 64)) }},
+		{"shingle: skill name longer than 100 bytes", func(s *Skill, over bool) { s.Name = strings.Repeat("n", pick(over, 100)) }},
+		{"shingle: skill function longer than 100 bytes", func(s *Skill, over bool) { s.Function = strings.Repeat("F", pick(over, 100)) }},
+		{"shingle: more than 16 skill params", func(s *Skill, over bool) { s.Params = params(pick(over, 16), 1) }},
+		{"shingle: param name longer than 64 bytes", func(s *Skill, over bool) { s.Params = params(1, pick(over, 64)) }},
+		{"shingle: param type longer than 64 bytes", func(s *Skill, over bool) {
+			s.Params = []Param{{Name: "p", Type: strings.Repeat("t", pick(over, 64))}}
+		}},
+		{"shingle: more than 16 skill tags", func(s *Skill, over bool) { s.Tags = strs(pick(over, 16), 1) }},
+		{"shingle: skill tag longer than 32 bytes", func(s *Skill, over bool) { s.Tags = strs(1, pick(over, 32)) }},
+		{"shingle: more than 8 skill examples", func(s *Skill, over bool) { s.Examples = strs(pick(over, 8), 1) }},
+		{"shingle: skill example longer than 200 bytes", func(s *Skill, over bool) { s.Examples = strs(1, pick(over, 200)) }},
+	}
+	for _, tc := range cases {
+		s := readSkill()
+		tc.edit(&s, false)
+		uassert.NotPanics(t, cur, func() { newTestCard().AddSkill(s) }, tc.msg)
+		s = readSkill()
+		tc.edit(&s, true)
+		uassert.PanicsWithMessage(t, cur, tc.msg, func() { newTestCard().AddSkill(s) })
+	}
+}
+
+// pick returns max, or max+1 when over is set.
+func pick(over bool, max int) int {
+	if over {
+		return max + 1
+	}
+	return max
+}
+
+// hasUnescaped reports whether tok occurs in s without a backslash before it.
+func hasUnescaped(s, tok string) bool {
+	for i := 0; i+len(tok) <= len(s); i++ {
+		if s[i:i+len(tok)] == tok && (i == 0 || s[i-1] != '\\') {
+			return true
+		}
+	}
+	return false
 }

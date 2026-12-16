@@ -37,9 +37,13 @@ func TestOperatorDefault(t *testing.T) {
 	uassert.Equal(t, op, Operator())
 }
 
-func TestSetOperatorRefusesNonOperator(cur realm, t *testing.T) {
+func TestDeployerConst(t *testing.T) {
+	uassert.Equal(t, op, Deployer())
+}
+
+func TestSetOperatorRefusesNonDeployer(cur realm, t *testing.T) {
 	testing.SetRealm(testing.NewUserRealm(alice))
-	uassert.AbortsWithMessage(t, cur, "shingle: operator only", func() { SetOperator(cross(cur), alice) })
+	uassert.AbortsWithMessage(t, cur, "shingle: deployer only", func() { SetOperator(cross(cur), alice) })
 }
 
 func TestSetOperatorRefusesInvalidAddress(cur realm, t *testing.T) {
@@ -47,15 +51,20 @@ func TestSetOperatorRefusesInvalidAddress(cur realm, t *testing.T) {
 	uassert.AbortsWithMessage(t, cur, "shingle: invalid address", func() { SetOperator(cross(cur), address("g1nope")) })
 }
 
-func TestSetOperatorHandsOver(cur realm, t *testing.T) {
+// R1 #1: the operator cannot rotate itself (or lock out the deployer); the
+// deployer can always take the role back.
+func TestSetOperatorOnlyDeployerRotates(cur realm, t *testing.T) {
 	testing.SetRealm(testing.NewUserRealm(op))
 	SetOperator(cross(cur), bob)
 	uassert.Equal(t, bob, Operator())
-	testing.SetRealm(testing.NewUserRealm(op))
-	uassert.AbortsWithMessage(t, cur, "shingle: operator only", func() { SetOperator(cross(cur), op) })
 	testing.SetRealm(testing.NewUserRealm(bob))
+	uassert.AbortsWithMessage(t, cur, "shingle: deployer only", func() { SetOperator(cross(cur), alice) })
+	uassert.AbortsWithMessage(t, cur, "shingle: deployer only", func() { SetOperator(cross(cur), bob) })
+	uassert.Equal(t, bob, Operator())
+	testing.SetRealm(testing.NewUserRealm(op))
 	SetOperator(cross(cur), op)
 	uassert.Equal(t, op, Operator())
+	uassert.Equal(t, op, Deployer())
 }
 
 // ---- operator-only entry points ----
@@ -147,7 +156,7 @@ func TestFullDraftFlow(cur realm, t *testing.T) {
 	uassert.True(t, strings.Contains(TaskJSON(id), `"state":"TASK_STATE_COMPLETED","result":"`+p+`"`))
 	e := getEntry(p)
 	uassert.Equal(t, id, e.TaskID)
-	uassert.True(t, strings.Contains(e.Sign, "**DRAFT**"))
+	uassert.True(t, strings.Contains(renderEntry(p), "**DRAFT**"))
 }
 
 func TestCompleteDraftRequiresWorking(cur realm, t *testing.T) {
@@ -210,7 +219,7 @@ func TestApprove(cur realm, t *testing.T) {
 	uassert.Equal(t, "approved", CardStatus(p))
 	e := getEntry(p)
 	uassert.Equal(t, alice, e.ApprovedBy)
-	uassert.True(t, strings.Contains(e.Sign, "**APPROVED**"))
+	uassert.True(t, strings.Contains(renderEntry(p), "**APPROVED**"))
 	uassert.AbortsWithMessage(t, cur, "shingle: no draft to approve", func() { Approve(cross(cur), p) })
 }
 
@@ -270,7 +279,7 @@ func TestReplace(cur realm, t *testing.T) {
 	uassert.Equal(t, "approved", e.Status)
 	uassert.Equal(t, alice, e.ApprovedBy)
 	uassert.Equal(t, uint64(0), e.TaskID)
-	uassert.True(t, strings.Contains(e.JSON, `"name":"Alice's"`))
+	uassert.True(t, strings.Contains(CardJSON(p), `"name":"Alice's"`))
 	// replace again
 	Replace(cross(cur), p, "Alice v2", "Second.", "menu\tread\tMenu\t-\tShow it.")
 	uassert.Equal(t, "Alice v2", getEntry(p).Name)
@@ -295,8 +304,8 @@ func TestBuildCardSpecErrors(t *testing.T) {
 	var c realm
 	many := strings.Repeat("a\tread\tA\t-\td\n", 33)
 	uassert.PanicsWithMessage(t, c, "shingle: spec has more than 32 lines", func() { buildCard("gno.land/r/x/y", "N", "D", many) })
-	big := strings.Repeat("x", 12*1024+1)
-	uassert.PanicsWithMessage(t, c, "shingle: spec longer than 12288 bytes", func() { buildCard("gno.land/r/x/y", "N", "D", big) })
+	big := strings.Repeat("x", 4097)
+	uassert.PanicsWithMessage(t, c, "shingle: spec longer than 4096 bytes", func() { buildCard("gno.land/r/x/y", "N", "D", big) })
 	uassert.PanicsWithMessage(t, c, "shingle: spec line 1 must have 5 tab-separated fields", func() { buildCard("gno.land/r/x/y", "N", "D", "a\tread\tA\t-") })
 	uassert.PanicsWithMessage(t, c, "shingle: spec line 2 must have 5 tab-separated fields", func() {
 		buildCard("gno.land/r/x/y", "N", "D", "a\tread\tA\t-\td\nb\tread\tB\t-\td\textra")
@@ -356,4 +365,35 @@ func TestStatsShape(t *testing.T) {
 	s := Stats()
 	uassert.True(t, strings.HasPrefix(s, `{"drafts":`), s)
 	uassert.True(t, strings.Contains(s, `"TASK_STATE_REJECTED":0}}`), s)
+}
+
+// ---- storage (R1 #4) ----
+
+// Entries keep only their source; JSON and sign are rebuilt on read and
+// match what the package builds from the same source.
+func TestEntryBuiltOnRead(cur realm, t *testing.T) {
+	p := alicePath("onread")
+	draftFor(cur, p)
+	e := getEntry(p)
+	uassert.Equal(t, goodSpec, e.SkillsSpec)
+	want := buildCard(p, "Demo", "A demo realm.", goodSpec)
+	uassert.Equal(t, want.JSON(), CardJSON(p))
+	uassert.True(t, strings.HasPrefix(renderEntry(p), want.Sign("DRAFT")))
+}
+
+func TestOwnCardCached(t *testing.T) {
+	uassert.Equal(t, card.JSON(), cardJSON)
+	uassert.Equal(t, card.Sign("VERIFIED"), cardSign)
+	uassert.Equal(t, cardJSON, Render("agent-card"))
+}
+
+func TestSpecCapExact(t *testing.T) {
+	var c realm
+	line := "a\tread\tA\t-\t"
+	spec := line + strings.Repeat("d", 300)
+	for len(spec) < 4096 {
+		spec += "\n"
+	}
+	uassert.NotPanics(t, c, func() { buildCard("gno.land/r/x/y", "N", "D", spec) })
+	uassert.PanicsWithMessage(t, c, "shingle: spec longer than 4096 bytes", func() { buildCard("gno.land/r/x/y", "N", "D", spec+"\n") })
 }

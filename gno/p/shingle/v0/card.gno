@@ -8,6 +8,7 @@ package shingle
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Kind says whether a skill only reads state or changes it.
@@ -18,10 +19,24 @@ const (
 	Write Kind = "write"
 )
 
+// Size caps, in bytes unless noted. Every field a realm stores or renders is
+// bounded so a card cannot drain storage deposit or bloat Render output.
 const (
+	MaxCardName         = 100
 	MaxCardDescription  = 500
+	MaxVersion          = 32
+	MaxRealmPath        = 200
+	MaxSkills           = 32 // count
+	MaxSkillID          = 64
+	MaxSkillName        = 100
 	MaxSkillDescription = 300
-	MaxSkills           = 32
+	MaxFunction         = 100
+	MaxParams           = 16 // count
+	MaxParamLen         = 64 // each of name and type
+	MaxTags             = 16 // count, before kind and "gno" are added
+	MaxTagLen           = 32
+	MaxExamples         = 8 // count
+	MaxExampleLen       = 200
 
 	ExtensionURI = "https://github.com/safwaankira/shingle/ext/gno/v0"
 )
@@ -49,21 +64,14 @@ type Card struct {
 
 // NewCard builds a card with no skills.
 func NewCard(name, description, version, realmPath, chainID, interfaceURL string) *Card {
-	if name == "" {
-		panic("shingle: card name is required")
-	}
-	if description == "" {
-		panic("shingle: card description is required")
-	}
-	if version == "" {
-		panic("shingle: card version is required")
-	}
-	if realmPath == "" {
-		panic("shingle: card realm path is required")
-	}
-	if len(description) > MaxCardDescription {
-		panic("shingle: card description longer than " + strconv.Itoa(MaxCardDescription) + " bytes")
-	}
+	required("card name", name)
+	required("card description", description)
+	required("card version", version)
+	required("card realm path", realmPath)
+	maxLen("card name", name, MaxCardName)
+	maxLen("card description", description, MaxCardDescription)
+	maxLen("card version", version, MaxVersion)
+	maxLen("card realm path", realmPath, MaxRealmPath)
 	return &Card{
 		Name:         name,
 		Description:  description,
@@ -77,9 +85,7 @@ func NewCard(name, description, version, realmPath, chainID, interfaceURL string
 // AddSkill validates s and appends it to the card. Tags always end up
 // containing the skill kind and "gno".
 func (c *Card) AddSkill(s Skill) {
-	if s.ID == "" {
-		panic("shingle: skill id is required")
-	}
+	required("skill id", s.ID)
 	for _, existing := range c.skills {
 		if existing.ID == s.ID {
 			panic("shingle: duplicate skill id " + strconv.Quote(s.ID))
@@ -88,14 +94,26 @@ func (c *Card) AddSkill(s Skill) {
 	if s.Name == "" {
 		panic("shingle: skill name required")
 	}
-	if s.Function == "" {
-		panic("shingle: skill function is required")
-	}
+	required("skill function", s.Function)
 	if s.Kind != Read && s.Kind != Write {
 		panic("shingle: skill kind must be read or write")
 	}
-	if len(s.Description) > MaxSkillDescription {
-		panic("shingle: skill description longer than " + strconv.Itoa(MaxSkillDescription) + " bytes")
+	maxLen("skill id", s.ID, MaxSkillID)
+	maxLen("skill name", s.Name, MaxSkillName)
+	maxLen("skill description", s.Description, MaxSkillDescription)
+	maxLen("skill function", s.Function, MaxFunction)
+	maxCount("skill params", len(s.Params), MaxParams)
+	for _, p := range s.Params {
+		maxLen("param name", p.Name, MaxParamLen)
+		maxLen("param type", p.Type, MaxParamLen)
+	}
+	maxCount("skill tags", len(s.Tags), MaxTags)
+	for _, tag := range s.Tags {
+		maxLen("skill tag", tag, MaxTagLen)
+	}
+	maxCount("skill examples", len(s.Examples), MaxExamples)
+	for _, ex := range s.Examples {
+		maxLen("skill example", ex, MaxExampleLen)
 	}
 	if len(c.skills) >= MaxSkills {
 		panic("shingle: card already has " + strconv.Itoa(MaxSkills) + " skills")
@@ -196,37 +214,68 @@ func (c *Card) JSON() string {
 
 // Quote returns s as a JSON string literal. Quotes, backslashes and all
 // control characters are escaped; invalid UTF-8 becomes U+FFFD; U+2028 and
-// U+2029 are escaped so the output is also safe inside JavaScript.
+// U+2029 are written as ASCII escapes so the output is also safe inside
+// JavaScript. Runs of bytes that need no escaping are copied in one write.
 func Quote(s string) string {
-	const hexDigits = "0123456789abcdef"
 	var b strings.Builder
+	b.Grow(len(s) + 2)
 	b.WriteByte('"')
-	for _, r := range s {
+	start := 0
+	for i, r := range s {
+		var esc string
+		width := 1
 		switch {
 		case r == '"':
-			b.WriteString(`\"`)
+			esc = `\"`
 		case r == '\\':
-			b.WriteString(`\\`)
+			esc = `\\`
 		case r == '\n':
-			b.WriteString(`\n`)
+			esc = `\n`
 		case r == '\r':
-			b.WriteString(`\r`)
+			esc = `\r`
 		case r == '\t':
-			b.WriteString(`\t`)
+			esc = `\t`
 		case r < 0x20 || r == 0x7f:
-			b.WriteString(`\u00`)
-			b.WriteByte(hexDigits[r>>4])
-			b.WriteByte(hexDigits[r&0xf])
+			esc = `\u00` + hexDigits[r>>4:r>>4+1] + hexDigits[r&0xf:r&0xf+1]
 		case r == 0x2028:
-			b.WriteString(` `)
+			esc, width = "\\u"+"2028", 3
 		case r == 0x2029:
-			b.WriteString(` `)
+			esc, width = "\\u"+"2029", 3
+		case r == utf8.RuneError:
+			if _, size := utf8.DecodeRuneInString(s[i:]); size != 1 {
+				continue // a real U+FFFD in the input
+			}
+			esc = string(utf8.RuneError)
 		default:
-			b.WriteRune(r)
+			continue
 		}
+		b.WriteString(s[start:i])
+		b.WriteString(esc)
+		start = i + width
 	}
+	b.WriteString(s[start:])
 	b.WriteByte('"')
 	return b.String()
+}
+
+const hexDigits = "0123456789abcdef"
+
+func required(field, v string) {
+	if v == "" {
+		panic("shingle: " + field + " is required")
+	}
+}
+
+func maxLen(field, v string, max int) {
+	if len(v) > max {
+		panic("shingle: " + field + " longer than " + strconv.Itoa(max) + " bytes")
+	}
+}
+
+func maxCount(field string, n, max int) {
+	if n > max {
+		panic("shingle: more than " + strconv.Itoa(max) + " " + field)
+	}
 }
 
 func writeStringArray(b *strings.Builder, ss []string) {

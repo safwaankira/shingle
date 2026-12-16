@@ -49,7 +49,7 @@ func main(cur realm) {
 //
 // **VERIFIED**
 //
-// > Drafts, stores and approves A2A agent cards for Gno realms. Ask Shingle to draft a card for any realm; the address in the realm's path can approve it.
+// > Drafts, stores and approves A2A agent cards for Gno realms\. Ask Shingle to draft a card for any realm; the address in the realm's path can approve it\.
 //
 // ## Menu
 //
@@ -87,7 +87,7 @@ func main(cur realm) {
 //
 // **VERIFIED**
 //
-// > Drafts, stores and approves A2A agent cards for Gno realms. Ask Shingle to draft a card for any realm; the address in the realm's path can approve it.
+// > Drafts, stores and approves A2A agent cards for Gno realms\. Ask Shingle to draft a card for any realm; the address in the realm's path can approve it\.
 //
 // ## Menu
 //

@@ -25,7 +25,7 @@ func Render(path string) string {
 	case path == "":
 		return renderHome()
 	case path == "agent-card":
-		return card.JSON()
+		return cardJSON
 	case path == "tasks":
 		return renderTasks()
 	case strings.HasPrefix(path, "r/"):
@@ -38,7 +38,7 @@ func Render(path string) string {
 
 func renderHome() string {
 	var b strings.Builder
-	b.WriteString(card.Sign("VERIFIED"))
+	b.WriteString(cardSign)
 	b.WriteString("\nHang out your shingle: any realm can tell agents what it serves.\n\n")
 
 	b.WriteString("## Stats\n\n")
@@ -55,7 +55,7 @@ func renderHome() string {
 		p := v.(string)
 		e := getEntry(p)
 		web := p[len("gno.land/"):]
-		b.WriteString("- [" + sanitize.InlineText(p) + "](" + selfWebPath + ":r/" + web + ") " + badge(e.Status) + "\n")
+		b.WriteString("- [" + sanitize.InlineText(p) + "](" + selfWebPath + ":r/" + web + ") **" + badge(e.Status) + "**\n")
 		n++
 		return n >= recentEntries
 	})
@@ -72,7 +72,7 @@ func renderEntry(realmPath string) string {
 		return "# No card yet\n\nNo card yet for " + sanitize.InlineText(realmPath) + ".\n"
 	}
 	var b strings.Builder
-	b.WriteString(e.Sign)
+	b.WriteString(entryCard(realmPath, e).Sign(badge(e.Status)))
 	b.WriteString("\n")
 	if e.Status == statusApproved {
 		b.WriteString("Approved by " + sanitize.InlineText(e.ApprovedBy.String()) + " at height " + strconv.FormatInt(e.UpdatedHeight, 10) + ".\n")
@@ -103,9 +103,9 @@ func renderTasks() string {
 
 func badge(status string) string {
 	if status == statusApproved {
-		return "**APPROVED**"
+		return "APPROVED"
 	}
-	return "**DRAFT**"
+	return "DRAFT"
 }
 
 // stateLabel turns "TASK_STATE_INPUT_REQUIRED" into "INPUT_REQUIRED".

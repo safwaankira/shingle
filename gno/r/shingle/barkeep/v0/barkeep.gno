@@ -37,7 +37,8 @@ var (
 	dayIndex int64
 	dayCount int
 
-	card *shingle.Card
+	card               *shingle.Card
+	cardJSON, cardSign string // built once in init
 )
 
 func init() {
@@ -64,6 +65,8 @@ func init() {
 		Description: "The newest 20 orders as JSON: caller, item, height.",
 		Kind:        shingle.Read, Function: "Orders",
 	})
+	cardJSON = card.JSON()
+	cardSign = card.Sign("VERIFIED")
 }
 
 // Menu returns the menu, comma-separated.
@@ -123,9 +126,9 @@ func Orders() string {
 // Render: "" shows the sign; "agent-card" returns the card JSON.
 func Render(path string) string {
 	if path == "agent-card" {
-		return card.JSON()
+		return cardJSON
 	}
-	return card.Sign("VERIFIED") +
+	return cardSign +
 		"\nOrders today: " + strconv.Itoa(ordersToday()) + "\n\n" +
 		"## How to adopt Shingle\n\n" + adoptSnippet
 }
