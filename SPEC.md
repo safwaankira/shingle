@@ -116,6 +116,7 @@ Flows:
 - 2026-12-16 — T03 round 1 — score 9.0 — barkeep: 8 tests, menu/orders/goldens; adoption snippet 17 lines.
 - 2026-12-16 — R1 started — Teammate reviewing gno/ before any deploy.
 - 2026-12-16 — R1 result — trust 6/10 — 4 high (operator could lock out deployer; U+2028/9 escaping; link/image injection via Blockquote; uncapped fields + deposit drain), 7 medium, 3 low; gpao check clean — next: tasks/R1-fix.md, then T04.
+- 2026-12-16 — R1-fix round 1 — all 14 reproduced, fixed, tested (125 PASS); Render("") gas 9.3M→1.3M, agent-card 30.7M→0.33M, draft storage 5,013→3,755 B — next: Teammate re-review (round 2).
 
 ## Open questions for the user
 - Mainnet GNOT: ~20 GNOT to g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9.
