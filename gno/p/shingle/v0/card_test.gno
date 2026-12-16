@@ -94,6 +94,13 @@ func TestAddSkillDuplicateID(t *testing.T) {
 	uassert.PanicsWithMessage(t, cur, `shingle: duplicate skill id "menu"`, func() { c.AddSkill(s) })
 }
 
+func TestAddSkillEmptyName(t *testing.T) {
+	c := newTestCard()
+	s := readSkill()
+	s.Name = ""
+	uassert.PanicsWithMessage(t, cur, "shingle: skill name required", func() { c.AddSkill(s) })
+}
+
 func TestAddSkillEmptyFunction(t *testing.T) {
 	c := newTestCard()
 	s := readSkill()

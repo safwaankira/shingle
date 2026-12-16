@@ -85,6 +85,9 @@ func (c *Card) AddSkill(s Skill) {
 			panic("shingle: duplicate skill id " + strconv.Quote(s.ID))
 		}
 	}
+	if s.Name == "" {
+		panic("shingle: skill name required")
+	}
 	if s.Function == "" {
 		panic("shingle: skill function is required")
 	}
