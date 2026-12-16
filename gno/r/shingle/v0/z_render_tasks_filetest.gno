@@ -47,4 +47,4 @@ func main(cur realm) {
 //
 // ----
 // {"id":2,"skill":"draft_card","input":"gno.land/r/demo/b_c","state":"TASK_STATE_FAILED","result":"","reason":"model said \"no\"","createdHeight":123,"updatedHeight":123}
-// [{"id":3,"skill":"draft_card","input":"gno.land/r/demo/c","state":"TASK_STATE_CANCELED","result":"","reason":"canceled by owner","createdHeight":123,"updatedHeight":123},{"id":2,"skill":"draft_card","input":"gno.land/r/demo/b_c","state":"TASK_STATE_FAILED","result":"","reason":"model said \"no\"","createdHeight":123,"updatedHeight":123}]
+// [{"id":3,"skill":"draft_card","input":"gno.land/r/demo/c","state":"TASK_STATE_CANCELED","result":"","reason":"canceled by operator","createdHeight":123,"updatedHeight":123},{"id":2,"skill":"draft_card","input":"gno.land/r/demo/b_c","state":"TASK_STATE_FAILED","result":"","reason":"model said \"no\"","createdHeight":123,"updatedHeight":123}]

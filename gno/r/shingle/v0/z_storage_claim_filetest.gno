@@ -17,5 +17,5 @@ func main(cur realm) {
 }
 
 // Storage:
-// gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0: 3897
+// gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0: 3920
 // gno.land/r/test/storageclaim: 0

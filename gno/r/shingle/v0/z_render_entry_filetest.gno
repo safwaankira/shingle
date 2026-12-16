@@ -13,7 +13,7 @@ const op address = "g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9"
 func main(cur realm) {
 	alice := testutils.TestAddress("alice")
 	pa := "gno.land/r/" + alice.String() + "/tavern"
-	web := pa[len("gno.land/"):]
+	web := pa[len("gno.land/r/"):]
 	spec := "menu\tread\tMenu\t-\tShow the menu.\norder\twrite\tOrder\titem:string\tOrder <b>one</b> item."
 
 	println(shingle.Render("r/" + web))

@@ -116,10 +116,10 @@ func main(cur realm) {
 //
 // ## Recent signs
 //
-// - [gno\.land/r/g1v9kxjcm9ta047h6lta047h6lta047h6lzd40gh/tavern](/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0:r/r/g1v9kxjcm9ta047h6lta047h6lta047h6lzd40gh/tavern) **APPROVED**
-// - [gno\.land/r/gnoland/wugnot](/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0:r/r/gnoland/wugnot) **DRAFT**
+// - [gno\.land/r/g1v9kxjcm9ta047h6lta047h6lta047h6lzd40gh/tavern](/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0:r/g1v9kxjcm9ta047h6lta047h6lta047h6lzd40gh/tavern) **APPROVED**
+// - [gno\.land/r/gnoland/wugnot](/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0:r/gnoland/wugnot) **DRAFT**
 //
 // [Task board](/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0:tasks) · [Agent card](/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0:agent-card)
 //
 // ----
-// {"drafts":1,"approved":1,"tasks":{"TASK_STATE_SUBMITTED":1,"TASK_STATE_WORKING":0,"TASK_STATE_INPUT_REQUIRED":0,"TASK_STATE_AUTH_REQUIRED":0,"TASK_STATE_COMPLETED":2,"TASK_STATE_FAILED":1,"TASK_STATE_CANCELED":0,"TASK_STATE_REJECTED":0}}
+// {"drafts":1,"approved":1,"requestsToday":4,"operatorWritesToday":10,"tasks":{"TASK_STATE_SUBMITTED":1,"TASK_STATE_WORKING":0,"TASK_STATE_INPUT_REQUIRED":0,"TASK_STATE_AUTH_REQUIRED":0,"TASK_STATE_COMPLETED":2,"TASK_STATE_FAILED":1,"TASK_STATE_CANCELED":0,"TASK_STATE_REJECTED":0}}

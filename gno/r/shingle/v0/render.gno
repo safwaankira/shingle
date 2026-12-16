@@ -10,12 +10,14 @@ import (
 
 const selfWebPath = "/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0"
 
-// Render routes:
+// Render routes. <rest> is a realm path without its "gno.land/r/" prefix,
+// so ":r/gnoland/wugnot" shows gno.land/r/gnoland/wugnot. Any "?query" is
+// dropped first.
 //
 //	""            own sign, pitch, stats, recent entries
 //	"agent-card"  own card JSON
-//	"r/<path>"    stored sign for gno.land/<path>
-//	"card/<path>" stored card JSON for gno.land/<path>
+//	"r/<rest>"    stored sign for gno.land/r/<rest>
+//	"card/<rest>" stored card JSON for gno.land/r/<rest>
 //	"tasks"       task board
 func Render(path string) string {
 	if i := strings.Index(path, "?"); i >= 0 {
@@ -29,12 +31,14 @@ func Render(path string) string {
 	case path == "tasks":
 		return renderTasks()
 	case strings.HasPrefix(path, "r/"):
-		return renderEntry("gno.land/" + path[len("r/"):])
+		return renderEntry(realmPrefix + path[len("r/"):])
 	case strings.HasPrefix(path, "card/"):
-		return CardJSON("gno.land/" + path[len("card/"):])
+		return CardJSON(realmPrefix + path[len("card/"):])
 	}
-	return "# Not found\n\nNo such page.\n"
+	return notFound
 }
+
+const notFound = "# Not found\n\nNo such page.\n"
 
 func renderHome() string {
 	var b strings.Builder
@@ -54,19 +58,22 @@ func renderHome() string {
 	recent.ReverseIterate("", "", func(_ string, v any) bool {
 		p := v.(string)
 		e := getEntry(p)
-		web := p[len("gno.land/"):]
-		b.WriteString("- [" + sanitize.InlineText(p) + "](" + selfWebPath + ":r/" + web + ") **" + badge(e.Status) + "**\n")
+		href := sanitize.URL(selfWebPath + ":r/" + p[len(realmPrefix):])
+		b.WriteString("- [" + sanitize.InlineText(p) + "](" + href + ") **" + badge(e.Status) + "**\n")
 		n++
 		return n >= recentEntries
 	})
 	if n == 0 {
 		b.WriteString("No signs yet.\n")
 	}
-	b.WriteString("\n[Task board](" + selfWebPath + ":tasks) · [Agent card](" + selfWebPath + ":agent-card)\n")
+	b.WriteString("\n[Task board](" + sanitize.URL(selfWebPath+":tasks") + ") · [Agent card](" + sanitize.URL(selfWebPath+":agent-card") + ")\n")
 	return b.String()
 }
 
 func renderEntry(realmPath string) string {
+	if pathError(realmPath) != "" {
+		return notFound
+	}
 	e := getEntry(realmPath)
 	if e == nil {
 		return "# No card yet\n\nNo card yet for " + sanitize.InlineText(realmPath) + ".\n"

@@ -31,7 +31,8 @@ const (
 	maxSpecLines  = 32
 	maxSpecBytes  = 4096
 	maxReasonLen  = 200
-	dailyCap      = 50
+	maxDailyReqs  = 10 // RequestDraft calls per UTC day
+	maxDailyWrite = 60 // all operator writes together per UTC day
 	maxOpenTasks  = 100
 	recentEntries = 10
 	boardTasks    = 50
@@ -61,8 +62,8 @@ var (
 	recent = avl.NewTree() // padded height + "|" + path -> path
 	openBy = avl.NewTree() // realm path -> task id of the latest request
 
-	dayIndex int64
-	dayCount int
+	reqDay, opDay     int64 // UTC day of the counters below
+	reqCount, opCount int
 
 	nDraft, nApproved int
 
@@ -147,12 +148,48 @@ func assertOperator(cur realm) {
 	}
 }
 
+// operatorWrite asserts the caller is the current operator and counts one
+// operator write against the daily cap.
+func operatorWrite(cur realm) {
+	assertOperator(cur)
+	d := utcDay()
+	if d != opDay {
+		opDay = d
+		opCount = 0
+	}
+	if opCount >= maxDailyWrite {
+		panic("shingle: daily operator write cap reached")
+	}
+	opCount++
+}
+
+func utcDay() int64 {
+	return time.Now().Unix() / 86400
+}
+
+// requestsToday and operatorWritesToday read the counters with a same-day
+// guard, so a stale counter from an earlier day reads as 0.
+func requestsToday() int {
+	if reqDay != utcDay() {
+		return 0
+	}
+	return reqCount
+}
+
+func operatorWritesToday() int {
+	if opDay != utcDay() {
+		return 0
+	}
+	return opCount
+}
+
 // ---- entry points ----
 
 // RequestDraft records an A2A "draft_card" task for realmPath and returns
 // its id. If an open task for the same path exists, its id is returned.
+// At most 10 new requests per UTC day; every call is an operator write.
 func RequestDraft(cur realm, realmPath string) uint64 {
-	assertOperator(cur)
+	operatorWrite(cur)
 	validatePath(realmPath)
 	if e := getEntry(realmPath); e != nil && e.Status == statusApproved {
 		panic("shingle: already approved")
@@ -163,15 +200,15 @@ func RequestDraft(cur realm, realmPath string) uint64 {
 			return id
 		}
 	}
-	day := time.Now().Unix() / 86400
-	if day != dayIndex {
-		dayIndex = day
-		dayCount = 0
+	d := utcDay()
+	if d != reqDay {
+		reqDay = d
+		reqCount = 0
 	}
-	if dayCount >= dailyCap {
+	if reqCount >= maxDailyReqs {
 		panic("shingle: daily request cap reached")
 	}
-	dayCount++
+	reqCount++
 	id := tasks.Submit(operator, draftSkill, realmPath, runtime.ChainHeight())
 	openBy.Set(realmPath, id)
 	return id
@@ -179,7 +216,7 @@ func RequestDraft(cur realm, realmPath string) uint64 {
 
 // ClaimTask moves task id from SUBMITTED to WORKING. Operator only.
 func ClaimTask(cur realm, id uint64) {
-	assertOperator(cur)
+	operatorWrite(cur)
 	tasks.Transition(id, shingle.Working, "", "", runtime.ChainHeight())
 }
 
@@ -187,7 +224,7 @@ func ClaimTask(cur realm, id uint64) {
 // community draft and completes the task. Operator only; the task must be
 // WORKING.
 func CompleteDraft(cur realm, id uint64, name, description, spec string) {
-	assertOperator(cur)
+	operatorWrite(cur)
 	t := mustTask(id)
 	if t.Skill != draftSkill {
 		panic("shingle: task is not a draft_card task")
@@ -211,16 +248,19 @@ func CompleteDraft(cur realm, id uint64, name, description, spec string) {
 
 // FailTask moves task id from WORKING to FAILED with a reason. Operator only.
 func FailTask(cur realm, id uint64, reason string) {
-	assertOperator(cur)
+	operatorWrite(cur)
 	if len(reason) > maxReasonLen {
 		panic("shingle: reason longer than " + strconv.Itoa(maxReasonLen) + " bytes")
 	}
 	tasks.Transition(id, shingle.Failed, "", reason, runtime.ChainHeight())
 }
 
-// CancelTask cancels task id. Only the task's owner.
+// CancelTask cancels task id. Only the current operator (tasks are owned by
+// whichever operator submitted them, so the owner check alone would lock a
+// rotated-in operator out of older tasks and leave a rotated-out one in).
 func CancelTask(cur realm, id uint64) {
-	tasks.Cancel(id, cur.Previous().Address(), runtime.ChainHeight())
+	operatorWrite(cur)
+	tasks.Transition(id, shingle.Canceled, "", "canceled by operator", runtime.ChainHeight())
 }
 
 // Approve marks the community draft for realmPath as approved. Only the g1
@@ -316,14 +356,18 @@ func ListTasksJSON(offset, limit int) string {
 	return b.String()
 }
 
-// Stats returns counts as JSON: drafts, approved, requests today and tasks
-// by state.
+// Stats returns counts as JSON: drafts, approved, requests and operator
+// writes today (UTC), and tasks by state.
 func Stats() string {
 	var b strings.Builder
 	b.WriteString(`{"drafts":`)
 	b.WriteString(strconv.Itoa(nDraft))
 	b.WriteString(`,"approved":`)
 	b.WriteString(strconv.Itoa(nApproved))
+	b.WriteString(`,"requestsToday":`)
+	b.WriteString(strconv.Itoa(requestsToday()))
+	b.WriteString(`,"operatorWritesToday":`)
+	b.WriteString(strconv.Itoa(operatorWritesToday()))
 	b.WriteString(`,"tasks":{`)
 	counts := tasks.CountByState()
 	for i, s := range states {
@@ -407,26 +451,55 @@ func recentKey(h int64, realmPath string) string {
 
 // validatePath panics unless p is a well-formed realm path.
 func validatePath(p string) {
+	if msg := pathError(p); msg != "" {
+		panic(msg)
+	}
+}
+
+// pathError returns why p is not a well-formed realm path, or "". A
+// well-formed path is gno.land/r/ followed by at least 2 segments, each
+// matching [a-z][a-z0-9]*([_-][a-z0-9]+)* (so no ".", no empty segment).
+// The first segment is a g1 address or a namespace.
+func pathError(p string) string {
 	if !strings.HasPrefix(p, realmPrefix) {
-		panic("shingle: realm path must start with gno.land/r/")
+		return "shingle: realm path must start with gno.land/r/"
 	}
 	if len(p) > maxPathLen {
-		panic("shingle: realm path longer than " + strconv.Itoa(maxPathLen) + " bytes")
+		return "shingle: realm path longer than " + strconv.Itoa(maxPathLen) + " bytes"
 	}
-	rest := p[len(realmPrefix):]
-	for i := 0; i < len(rest); i++ {
-		c := rest[i]
-		ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '/' || c == '.' || c == '-'
-		if !ok {
-			panic("shingle: realm path has an invalid character")
+	segs := strings.Split(p[len(realmPrefix):], "/")
+	if len(segs) < 2 {
+		return "shingle: realm path needs at least 2 segments after gno.land/r/"
+	}
+	for _, seg := range segs {
+		if !validSegment(seg) {
+			return "shingle: realm path has an invalid segment"
 		}
 	}
-	if strings.Contains(p, "//") {
-		panic("shingle: realm path has an empty segment")
+	return ""
+}
+
+// validSegment reports whether s matches [a-z][a-z0-9]*([_-][a-z0-9]+)*.
+func validSegment(s string) bool {
+	if s == "" || s[0] < 'a' || s[0] > 'z' {
+		return false
 	}
-	if strings.HasSuffix(p, "/") {
-		panic("shingle: realm path ends with /")
+	afterSep := false
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'):
+			afterSep = false
+		case c == '_' || c == '-':
+			if afterSep {
+				return false
+			}
+			afterSep = true
+		default:
+			return false
+		}
 	}
+	return !afterSep
 }
 
 // pathOwner returns the g1 address that owns realmPath, if its first

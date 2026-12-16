@@ -12,7 +12,7 @@ const op address = "g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9"
 
 func main(cur realm) {
 	testing.SetRealm(testing.NewUserRealm(op))
-	for i := 0; i <= 50; i++ {
+	for i := 0; i <= 10; i++ {
 		shingle.RequestDraft(cross(cur), "gno.land/r/demo/cap"+strconv.Itoa(i))
 	}
 }

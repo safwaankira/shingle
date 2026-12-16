@@ -21,10 +21,19 @@ func alicePath(name string) string {
 	return "gno.land/r/" + alice.String() + "/" + name
 }
 
+// resetCaps clears the daily caps so unit tests are not limited by requests
+// made in earlier tests. The caps themselves are tested in
+// z_daily_cap_filetest and z_operator_cap_filetest. (SetRealm must stay in
+// the calling test's frame, so it is not folded in here.)
+func resetCaps() {
+	reqCount, opCount = 0, 0
+}
+
 // draftFor runs request -> claim -> complete for p as the operator.
 // SetRealm only affects calls made from the frame that set it.
 func draftFor(cur realm, p string) uint64 {
 	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
 	id := RequestDraft(cross(cur), p)
 	ClaimTask(cross(cur), id)
 	CompleteDraft(cross(cur), id, "Demo", "A demo realm.", goodSpec)
@@ -48,6 +57,7 @@ func TestSetOperatorRefusesNonDeployer(cur realm, t *testing.T) {
 
 func TestSetOperatorRefusesInvalidAddress(cur realm, t *testing.T) {
 	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
 	uassert.AbortsWithMessage(t, cur, "shingle: invalid address", func() { SetOperator(cross(cur), address("g1nope")) })
 }
 
@@ -55,6 +65,7 @@ func TestSetOperatorRefusesInvalidAddress(cur realm, t *testing.T) {
 // deployer can always take the role back.
 func TestSetOperatorOnlyDeployerRotates(cur realm, t *testing.T) {
 	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
 	SetOperator(cross(cur), bob)
 	uassert.Equal(t, bob, Operator())
 	testing.SetRealm(testing.NewUserRealm(bob))
@@ -62,6 +73,7 @@ func TestSetOperatorOnlyDeployerRotates(cur realm, t *testing.T) {
 	uassert.AbortsWithMessage(t, cur, "shingle: deployer only", func() { SetOperator(cross(cur), bob) })
 	uassert.Equal(t, bob, Operator())
 	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
 	SetOperator(cross(cur), op)
 	uassert.Equal(t, op, Operator())
 	uassert.Equal(t, op, Deployer())
@@ -72,6 +84,7 @@ func TestSetOperatorOnlyDeployerRotates(cur realm, t *testing.T) {
 func TestNonOperatorRefused(cur realm, t *testing.T) {
 	p := alicePath("nonop")
 	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
 	id := RequestDraft(cross(cur), p)
 	testing.SetRealm(testing.NewUserRealm(alice))
 	uassert.AbortsWithMessage(t, cur, "shingle: operator only", func() { RequestDraft(cross(cur), alicePath("x")) })
@@ -79,37 +92,64 @@ func TestNonOperatorRefused(cur realm, t *testing.T) {
 	uassert.AbortsWithMessage(t, cur, "shingle: operator only", func() { CompleteDraft(cross(cur), id, "n", "d", goodSpec) })
 	uassert.AbortsWithMessage(t, cur, "shingle: operator only", func() { FailTask(cross(cur), id, "r") })
 	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
 	CancelTask(cross(cur), id)
 }
 
 // ---- path validation ----
 
+// R1 #8: segments must match [a-z][a-z0-9]*([_-][a-z0-9]+)*, at least 2
+// after gno.land/r/, no ".".
 func TestValidatePath(t *testing.T) {
 	var c realm
-	ok := []string{"gno.land/r/gnoland/wugnot", "gno.land/r/x", "gno.land/r/a-b_c.d/e9"}
+	ok := []string{
+		"gno.land/r/gnoland/wugnot", "gno.land/r/a-b_c/e9", "gno.land/r/demo/b_c",
+		"gno.land/r/nym-tavernfan001/x", "gno.land/r/gnoland/boards2/v1", alicePath("tavern"),
+		"gno.land/r/a/" + strings.Repeat("a", 187),
+	}
 	for _, p := range ok {
 		uassert.NotPanics(t, c, func() { validatePath(p) }, p)
 	}
+	const (
+		prefix = "shingle: realm path must start with gno.land/r/"
+		short  = "shingle: realm path needs at least 2 segments after gno.land/r/"
+		seg    = "shingle: realm path has an invalid segment"
+	)
 	bad := map[string]string{
-		"gno.land/p/nt/avl/v0":                   "shingle: realm path must start with gno.land/r/",
-		"r/gnoland/wugnot":                       "shingle: realm path must start with gno.land/r/",
-		"gno.land/r/" + strings.Repeat("a", 190): "shingle: realm path longer than 200 bytes",
-		"gno.land/r/Gnoland/wugnot":              "shingle: realm path has an invalid character",
-		"gno.land/r/gnoland/wugnot?x":            "shingle: realm path has an invalid character",
-		"gno.land/r/gnoland wugnot":              "shingle: realm path has an invalid character",
-		"gno.land/r/gnoland//wugnot":             "shingle: realm path has an empty segment",
-		"gno.land/r/gnoland/wugnot/":             "shingle: realm path ends with /",
-		"gno.land/r/":                            "shingle: realm path ends with /",
+		"gno.land/p/nt/avl/v0":                      prefix,
+		"r/gnoland/wugnot":                          prefix,
+		"gno.land/r/a/" + strings.Repeat("a", 188):  "shingle: realm path longer than 200 bytes",
+		"gno.land/r/x":                              short,
+		"gno.land/r/" + alice.String():              short,
+		"gno.land/r/":                               short,
+		"gno.land/r/" + alice.String() + "/../../x": seg,
+		"gno.land/r/gnoland/./wugnot":               seg,
+		"gno.land/r/a-b_c.d/e9":                     seg,
+		"gno.land/r/Gnoland/wugnot":                 seg,
+		"gno.land/r/gnoland/wugnot?x":               seg,
+		"gno.land/r/gnoland wugnot/x":               seg,
+		"gno.land/r/gnoland//wugnot":                seg,
+		"gno.land/r/gnoland/wugnot/":                seg,
+		"gno.land/r/9lives/x":                       seg,
+		"gno.land/r/_x/y":                           seg,
+		"gno.land/r/x_/y":                           seg,
+		"gno.land/r/a__b/y":                         seg,
+		"gno.land/r/a-_b/y":                         seg,
+		"gno.land/r/gnoland/wugnot$help":            seg,
+		"gno.land/r/gnoland/wugnot:x":               seg,
 	}
 	for p, msg := range bad {
 		uassert.PanicsWithMessage(t, c, msg, func() { validatePath(p) }, p)
 	}
-	uassert.NotPanics(t, c, func() { validatePath("gno.land/r/" + strings.Repeat("a", 189)) })
 }
 
 func TestRequestDraftRefusesBadPath(cur realm, t *testing.T) {
 	testing.SetRealm(testing.NewUserRealm(op))
-	uassert.AbortsWithMessage(t, cur, "shingle: realm path ends with /", func() { RequestDraft(cross(cur), "gno.land/r/x/") })
+	resetCaps()
+	uassert.AbortsWithMessage(t, cur, "shingle: realm path has an invalid segment", func() { RequestDraft(cross(cur), "gno.land/r/x/") })
+	uassert.AbortsWithMessage(t, cur, "shingle: realm path has an invalid segment", func() {
+		RequestDraft(cross(cur), "gno.land/r/"+alice.String()+"/../../x")
+	})
 }
 
 func TestPathOwner(t *testing.T) {
@@ -136,6 +176,7 @@ func TestPathOwner(t *testing.T) {
 func TestRequestDraftDuplicateReturnsSameID(cur realm, t *testing.T) {
 	p := alicePath("dup")
 	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
 	id1 := RequestDraft(cross(cur), p)
 	id2 := RequestDraft(cross(cur), p)
 	uassert.Equal(t, id1, id2)
@@ -162,6 +203,7 @@ func TestFullDraftFlow(cur realm, t *testing.T) {
 func TestCompleteDraftRequiresWorking(cur realm, t *testing.T) {
 	p := alicePath("notworking")
 	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
 	id := RequestDraft(cross(cur), p)
 	uassert.AbortsWithMessage(t, cur, "illegal transition TASK_STATE_SUBMITTED -> TASK_STATE_COMPLETED", func() {
 		CompleteDraft(cross(cur), id, "n", "d", goodSpec)
@@ -174,6 +216,7 @@ func TestCompleteDraftRequiresWorking(cur realm, t *testing.T) {
 func TestIllegalTransitions(cur realm, t *testing.T) {
 	p := alicePath("illegal")
 	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
 	id := RequestDraft(cross(cur), p)
 	uassert.AbortsWithMessage(t, cur, "illegal transition TASK_STATE_SUBMITTED -> TASK_STATE_FAILED", func() { FailTask(cross(cur), id, "x") })
 	ClaimTask(cross(cur), id)
@@ -188,21 +231,36 @@ func TestIllegalTransitions(cur realm, t *testing.T) {
 func TestFailTaskReasonCap(cur realm, t *testing.T) {
 	p := alicePath("reason")
 	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
 	id := RequestDraft(cross(cur), p)
 	ClaimTask(cross(cur), id)
 	uassert.AbortsWithMessage(t, cur, "shingle: reason longer than 200 bytes", func() { FailTask(cross(cur), id, strings.Repeat("r", 201)) })
 	FailTask(cross(cur), id, strings.Repeat("r", 200))
 }
 
-func TestCancelTaskOwnerOnly(cur realm, t *testing.T) {
+// R1 #5: CancelTask follows the current operator, not the task's owner.
+func TestCancelTaskOperatorOnly(cur realm, t *testing.T) {
 	p := alicePath("cancel")
 	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
 	id := RequestDraft(cross(cur), p)
 	testing.SetRealm(testing.NewUserRealm(alice))
-	uassert.AbortsWithMessage(t, cur, "shingle: only the task owner can cancel", func() { CancelTask(cross(cur), id) })
+	uassert.AbortsWithMessage(t, cur, "shingle: operator only", func() { CancelTask(cross(cur), id) })
+
+	// rotate: the old operator (the task's owner) is refused, the new one works
 	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
+	SetOperator(cross(cur), bob)
+	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
+	uassert.AbortsWithMessage(t, cur, "shingle: operator only", func() { CancelTask(cross(cur), id) })
+	testing.SetRealm(testing.NewUserRealm(bob))
 	CancelTask(cross(cur), id)
-	uassert.True(t, strings.Contains(TaskJSON(id), `"state":"TASK_STATE_CANCELED"`))
+	uassert.True(t, strings.Contains(TaskJSON(id), `"state":"TASK_STATE_CANCELED","result":"","reason":"canceled by operator"`), TaskJSON(id))
+
+	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
+	SetOperator(cross(cur), op)
 }
 
 // ---- approve / replace ----
@@ -213,6 +271,7 @@ func TestApprove(cur realm, t *testing.T) {
 	testing.SetRealm(testing.NewUserRealm(bob))
 	uassert.AbortsWithMessage(t, cur, "shingle: only the address in the realm path can do this", func() { Approve(cross(cur), p) })
 	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
 	uassert.AbortsWithMessage(t, cur, "shingle: only the address in the realm path can do this", func() { Approve(cross(cur), p) })
 	testing.SetRealm(testing.NewUserRealm(alice))
 	Approve(cross(cur), p)
@@ -249,16 +308,19 @@ func TestCompleteDraftRefusesApproved(cur realm, t *testing.T) {
 	testing.SetRealm(testing.NewUserRealm(alice))
 	Replace(cross(cur), p, "Mine", "My own card.", goodSpec)
 	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
 	uassert.AbortsWithMessage(t, cur, "shingle: already approved", func() { RequestDraft(cross(cur), p) })
 
 	// A task opened before the approval cannot overwrite it either.
 	p2 := alicePath("race")
 	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
 	id := RequestDraft(cross(cur), p2)
 	ClaimTask(cross(cur), id)
 	testing.SetRealm(testing.NewUserRealm(alice))
 	Replace(cross(cur), p2, "Mine", "My own card.", goodSpec)
 	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
 	uassert.AbortsWithMessage(t, cur, "shingle: already approved", func() {
 		CompleteDraft(cross(cur), id, "n", "d", goodSpec)
 	})
@@ -333,6 +395,7 @@ func TestBuildCardSpecErrors(t *testing.T) {
 func TestCompleteDraftBadSpecLeavesTaskWorking(cur realm, t *testing.T) {
 	p := alicePath("badspec")
 	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
 	id := RequestDraft(cross(cur), p)
 	ClaimTask(cross(cur), id)
 	uassert.AbortsWithMessage(t, cur, "shingle: spec line 1 must have 5 tab-separated fields", func() {
@@ -354,6 +417,7 @@ func TestListTasksJSON(cur realm, t *testing.T) {
 	uassert.Equal(t, "[]", ListTasksJSON(0, 0))
 	p := alicePath("list")
 	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
 	id := RequestDraft(cross(cur), p)
 	out := ListTasksJSON(0, 1)
 	uassert.True(t, strings.HasPrefix(out, `[{"id":`+strconv.FormatUint(id, 10)+`,`), out)
@@ -364,7 +428,47 @@ func TestListTasksJSON(cur realm, t *testing.T) {
 func TestStatsShape(t *testing.T) {
 	s := Stats()
 	uassert.True(t, strings.HasPrefix(s, `{"drafts":`), s)
+	uassert.True(t, strings.Contains(s, `,"requestsToday":`), s)
+	uassert.True(t, strings.Contains(s, `,"operatorWritesToday":`), s)
 	uassert.True(t, strings.Contains(s, `"TASK_STATE_REJECTED":0}}`), s)
+}
+
+// R1 #6: counters from an earlier day read as 0 (same-day guard).
+func TestStatsSameDayGuard(cur realm, t *testing.T) {
+	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
+	id := RequestDraft(cross(cur), alicePath("guard"))
+	uassert.Equal(t, 1, requestsToday())
+	uassert.Equal(t, 1, operatorWritesToday())
+	uassert.True(t, strings.Contains(Stats(), `"requestsToday":1,"operatorWritesToday":1,`), Stats())
+	reqDay--
+	opDay--
+	uassert.Equal(t, 0, requestsToday())
+	uassert.Equal(t, 0, operatorWritesToday())
+	uassert.True(t, strings.Contains(Stats(), `"requestsToday":0,"operatorWritesToday":0,`), Stats())
+	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
+	CancelTask(cross(cur), id)
+}
+
+// R1 #7: one route format, and Render never trusts the route.
+func TestRenderRoutes(cur realm, t *testing.T) {
+	p := "gno.land/r/gnoland/routes"
+	draftFor(cur, p)
+	uassert.True(t, strings.Contains(Render("r/gnoland/routes"), "**DRAFT**"))
+	uassert.True(t, strings.Contains(Render("r/gnoland/routes?x=1"), "**DRAFT**"))
+	uassert.Equal(t, CardJSON(p), Render("card/gnoland/routes"))
+	uassert.True(t, strings.Contains(Render(""), "(/r/"+op.String()+"/shingle/v0:r/gnoland/routes)"), Render(""))
+	uassert.False(t, strings.Contains(Render(""), ":r/r/"))
+	// the old doubled form is a different (empty) path now
+	uassert.True(t, strings.HasPrefix(Render("r/r/gnoland/routes"), "# No card yet"))
+	for _, evil := range []string{
+		"gnoland/../gnoland/routes", "[x](javascript:alert(1))", "gnoland/routes)<b>", "x", "",
+		"gnoland/routes/../../" + strings.Repeat("a", 300),
+	} {
+		uassert.Equal(t, notFound, Render("r/"+evil), evil)
+		uassert.Equal(t, "", Render("card/"+evil), evil)
+	}
 }
 
 // ---- storage (R1 #4) ----
