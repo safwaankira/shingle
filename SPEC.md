@@ -98,17 +98,21 @@ Flows:
 | T01 | Package p/shingle/v0: Card, Skill, JSON, Sign, TaskBook + tests | Claude Code | queued | |
 | T02 | Registry realm r/shingle/v0 + tests | Claude Code | queued | |
 | T03 | Example realm barkeep/v0 + tests | Claude Code | queued | |
+| R1 | OpenBot Teammate review of T01–T03 code before any deploy (max 3 fix rounds) | Teammate | queued | |
 | T04 | Local gnodev deploy script + testnet deploy | Claude Code | queued | |
 | T05 | Gateway: card resolution + auto cards + /card + well-known | Claude Code | queued | |
 | T06 | Gateway: MCP endpoint (read executes, write returns unsigned tx) | Claude Code | queued | |
 | T07 | Gateway: A2A JSON-RPC + worker + caps | Claude Code | queued | |
 | T08 | Install page + sign SVG (design stack) | Claude Code | queued | |
+| R2 | OpenBot Teammate review of gateway, worker and caps before Fly/mainnet deploy and before the worker runs unattended; Not-boring scores on page screenshots | Teammate | queued | |
 | T09 | Fly deploy + mainnet deploy + 6 real drafts | Claude Code | queued | |
 | T10 | README, proof table, demo video | Claude + user | queued | |
+| R3 | Final OpenBot Teammate review of the finished entry (AI-judge readiness checklist), then entry-check before filing | Teammate + Claude | queued | |
 
 ## Progress log
 - 2026-12-16 — Idea picked from gallery gaps + gnolang/gno#5661; grilled 3 rounds; spec written.
+- 2026-12-16 — T01 round 1 — score 9.0 — 44 unit tests + filetest green, all A2A keys checked, escaping hardened; p/onbloc/json absent on mainnet so hand-written escaper (`Quote`) — next fix: reject empty skill Name (folded into T02).
 
 ## Open questions for the user
-- Testnet faucet (faucet.gno.land, onyx) needs a captcha: you request funds for g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9.
-- Mainnet GNOT: ~20 GNOT to the same address.
+- Mainnet GNOT: ~20 GNOT to g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9.
+- (done 16 Dec) Testnet faucet: 100 GNOT on onyx-1.
