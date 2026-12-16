@@ -25,6 +25,13 @@ func main(cur realm) {
 	// next UTC day (1710 s = 342 heights after the test start time)
 	testing.SkipHeights(342)
 	println("next day resets count:", strings.Contains(barkeep.Render(""), "Orders today: 0\n"))
+
+	// day 2: the daily count starts again from 1; "Most ordered" keeps all-time counts
+	testing.SetRealm(testing.NewUserRealm(testutils.TestAddress("bob")))
+	barkeep.Order(cross(cur), "ale")
+	out := barkeep.Render("")
+	println("day 2 count:", strings.Contains(out, "Orders today: 1\n"))
+	println("day 2 most ordered:", strings.Contains(out, "Most ordered: ale (2)\n"))
 }
 
 // Output:
@@ -45,6 +52,8 @@ func main(cur realm) {
 // | Recent orders | read | Orders\(\) |
 //
 // Orders today: 0
+//
+// Most ordered: nothing yet
 //
 // ## How to adopt Shingle
 //
@@ -90,6 +99,8 @@ func main(cur realm) {
 //
 // Orders today: 2
 //
+// Most ordered: ale (1)
+//
 // ## How to adopt Shingle
 //
 // Import the package, build a card in `init`, render `:agent-card`:
@@ -120,3 +131,5 @@ func main(cur realm) {
 // ----
 // [{"caller":"g1v9kxjcm9ta047h6lta047h6lta047h6lzd40gh","item":"stew","height":123},{"caller":"g1v9kxjcm9ta047h6lta047h6lta047h6lzd40gh","item":"ale","height":123}]
 // next day resets count: true
+// day 2 count: true
+// day 2 most ordered: true

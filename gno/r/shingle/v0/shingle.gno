@@ -83,7 +83,8 @@ func init() {
 	)
 	card.AddSkill(shingle.Skill{
 		ID: "draft_card", Name: "Draft a card",
-		Description: "Ask Shingle to draft an agent card for a realm. Runs as an A2A task.",
+		Description: "Ask Shingle to draft an agent card for a realm. Runs through Shingle's A2A endpoint as a task and is signed by Shingle's operator key, not by you.",
+		Tags:        []string{"operator"},
 		Examples:    []string{"Draft a card for gno.land/r/gnoland/wugnot"},
 		Kind:        shingle.Write, Function: "RequestDraft",
 		Params: []shingle.Param{{Name: "realmPath", Type: "string"}},

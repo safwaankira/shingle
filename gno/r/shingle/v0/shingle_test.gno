@@ -634,3 +634,50 @@ func TestReplaceAfterDraftBumps(cur realm, t *testing.T) {
 	Approve(cross(cur), b)
 	uassert.True(t, newerThan(b, a), "Approve must bump")
 }
+
+// ---- own card (R1 #12) ----
+
+// draft_card runs through Shingle's operator, so it is tagged "operator" and
+// says so; approve_draft and replace_card stay user-signed writes.
+func TestOwnCardDraftSkillIsOperator(t *testing.T) {
+	for _, sk := range card.Skills() {
+		isOp := indexOf(sk.Tags, "operator") >= 0
+		switch sk.ID {
+		case "draft_card":
+			uassert.True(t, isOp, strings.Join(sk.Tags, ","))
+			uassert.True(t, strings.Contains(sk.Description, "signed by Shingle's operator key"), sk.Description)
+			uassert.True(t, strings.Contains(sk.Description, "A2A endpoint"), sk.Description)
+		case "approve_draft", "replace_card":
+			uassert.False(t, isOp, sk.ID)
+			uassert.Equal(t, "write", string(sk.Kind), sk.ID)
+		}
+	}
+	uassert.True(t, strings.Contains(cardJSON, `"id":"draft_card","name":"Draft a card"`))
+	uassert.True(t, strings.Contains(cardJSON, `"tags":["operator","write","gno"]`))
+}
+
+// ---- re-draft (R1 #14) ----
+
+// A second draft for a path that already has one replaces it: the draft
+// count and the recent list do not grow, and the entry points to the new task.
+func TestRedraftExistingDraft(cur realm, t *testing.T) {
+	p := alicePath("redraft")
+	first := draftFor(cur, p)
+	drafts0, recent0, recentAt0 := nDraft, recent.Size(), recentAt.Size()
+	testing.SkipHeights(1)
+	second := draftFor(cur, p)
+	uassert.NotEqual(t, first, second)
+	uassert.Equal(t, drafts0, nDraft)
+	uassert.Equal(t, recent0, recent.Size())
+	uassert.Equal(t, recentAt0, recentAt.Size())
+	uassert.Equal(t, second, getEntry(p).TaskID)
+	uassert.Equal(t, "draft", CardStatus(p))
+	n := 0
+	for _, x := range recentPaths() {
+		if x == p {
+			n++
+		}
+	}
+	uassert.Equal(t, 1, n)
+	uassert.True(t, strings.Contains(renderEntry(p), "from task "+strconv.FormatUint(second, 10)+","))
+}

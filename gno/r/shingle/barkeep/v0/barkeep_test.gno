@@ -97,3 +97,22 @@ func TestAdoptSnippetValid(t *testing.T) {
 			Params:      []shingle.Param{{Name: "item", Type: "string"}}})
 	})
 }
+
+// R1 #13: "?query" is dropped before routing.
+func TestRenderStripsQuery(t *testing.T) {
+	uassert.Equal(t, cardJSON, Render("agent-card?x=1"))
+	uassert.Equal(t, Render(""), Render("?x=1"))
+}
+
+// R1 #13: counts is shown, ties go to the first menu item.
+func TestMostOrdered(t *testing.T) {
+	saved := counts
+	defer func() { counts = saved }()
+	counts = map[string]int{}
+	uassert.Equal(t, "nothing yet", mostOrdered())
+	counts = map[string]int{"stew": 2, "mead": 2, "ale": 1}
+	uassert.Equal(t, "mead (2)", mostOrdered())
+	counts["ale"] = 3
+	uassert.Equal(t, "ale (3)", mostOrdered())
+	uassert.True(t, strings.Contains(Render(""), "Most ordered: ale (3)\n"))
+}

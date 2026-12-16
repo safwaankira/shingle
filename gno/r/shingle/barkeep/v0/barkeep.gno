@@ -123,14 +123,34 @@ func Orders() string {
 	return b.String()
 }
 
-// Render: "" shows the sign; "agent-card" returns the card JSON.
+// Render: "" shows the sign; "agent-card" returns the card JSON. Any
+// "?query" is dropped first.
 func Render(path string) string {
+	if i := strings.Index(path, "?"); i >= 0 {
+		path = path[:i]
+	}
 	if path == "agent-card" {
 		return cardJSON
 	}
 	return cardSign +
 		"\nOrders today: " + strconv.Itoa(ordersToday()) + "\n\n" +
+		"Most ordered: " + mostOrdered() + "\n\n" +
 		"## How to adopt Shingle\n\n" + adoptSnippet
+}
+
+// mostOrdered returns the item with the most orders ever, as "ale (3)";
+// ties go to the item listed first on the menu.
+func mostOrdered() string {
+	best, n := "", 0
+	for _, m := range menu {
+		if counts[m] > n {
+			best, n = m, counts[m]
+		}
+	}
+	if n == 0 {
+		return "nothing yet"
+	}
+	return best + " (" + strconv.Itoa(n) + ")"
 }
 
 func ordersToday() int {
