@@ -1,0 +1,21 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "response": {
+      "ResponseBase": {
+        "Error": {
+          "@type": "/vm.InvalidPkgPathError"
+        },
+        "Data": null,
+        "Events": null,
+        "Log": "--= Error =--\nData: vm.InvalidPkgPathError{abciError:vm.abciError{}}\nMsg Traces:\n    0  github.com/gnolang/gno/gno.land/pkg/sdk/vm/errors.go:89 - package not found: gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0\nStack Trace:\n    0  github.com/gnolang/gno/tm2/pkg/errors/errors.go:93\n    1  github.com/gnolang/gno/gno.land/pkg/sdk/vm/errors.go:89\n    2  github.com/gnolang/gno/gno.land/pkg/sdk/vm/keeper.go:2048\n    3  github.com/gnolang/gno/gno.land/pkg/sdk/vm/keeper.go:2013\n    4  github.com/gnolang/gno/gno.land/pkg/sdk/vm/handler.go:212\n    5  github.com/gnolang/gno/gno.land/pkg/sdk/vm/handler.go:150\n    6  github.com/gnolang/gno/tm2/pkg/sdk/baseapp.go:641\n    7  github.com/gnolang/gno/tm2/pkg/sdk/baseapp.go:473\n    8  github.com/gnolang/gno/tm2/pkg/bft/abci/client/local_client.go:193\n    9  github.com/gnolang/gno/tm2/pkg/bft/appconn/app_conn.go:144\n   10  github.com/gnolang/gno/tm2/pkg/bft/rpc/core/abci.go:31\n... 17 more lines elided",
+        "Info": ""
+      },
+      "Key": null,
+      "Value": null,
+      "Proof": null,
+      "Height": "0"
+    }
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "jsonrpc": "2.0",
+  "id": "",
+  "result": {
+    "node_info": {
+      "version_set": [
+        {
+          "Name": "abci",
+          "Version": "v1.0.0-rc.0",
+          "Optional": false
+        },
+        {
+          "Name": "app",
+          "Version": "",
+          "Optional": false
+        },
+        {
+          "Name": "bft",
+          "Version": "v1.0.0-rc.0",
+          "Optional": false
+        },
+        {
+          "Name": "blockchain",
+          "Version": "v1.0.0-rc.0",
+          "Optional": false
+        },
+        {
+          "Name": "p2p",
+          "Version": "v1.0.0-rc.0",
+          "Optional": false
+        }
+      ],
+      "net_address": "g16sc9xgh3472gyynly0svk2xqkl4y35egnxpr2h@127.0.0.1:0",
+      "network": "dev",
+      "software": "",
+      "version": "v1.0.0-rc.0",
+      "channels": "QCAhIiMw",
+      "moniker": "SKs-MacBook-Air.local",
+      "other": {
+        "tx_index": "off",
+        "rpc_address": "tcp://127.0.0.1:56981"
+      }
+    },
+    "sync_info": {
+      "latest_block_hash": "9FLslNrtdIPzgNzPEoFSnBzXWEFl07ASnbCibwVtRvM=",
+      "latest_app_hash": "PpM1nBLAQ49QACCXIqDVPponia8oPS3UhRuU4uoN3nc=",
+      "latest_block_height": "2",
+      "latest_block_time": "2026-12-16T18:07:16.770244Z",
+      "catching_up": false
+    },
+    "validator_info": {
+      "address": "g1sqekeaxw8smx40zvf3k02ae7dfdwxppeknw5xr",
+      "pub_key": {
+        "@type": "/tm.PubKeyEd25519",
+        "value": "EDrYhZ0t2d5cMerB9sT4Tg0mmIEir2iVFwYUK0YtBJo="
+      },
+      "voting_power": "10"
+    },
+    "build_version": "develop"
+  }
+}
