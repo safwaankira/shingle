@@ -108,6 +108,11 @@ func TestAllowedTransitions(t *testing.T) {
 		{[]State{Working, InputRequired, Canceled}},
 		{[]State{Working, AuthRequired, Working}},
 		{[]State{Working, AuthRequired, Canceled}},
+		{[]State{Working, Rejected}},
+		{[]State{Working, InputRequired, Failed}},
+		{[]State{Working, InputRequired, Rejected}},
+		{[]State{Working, AuthRequired, Failed}},
+		{[]State{Working, AuthRequired, Rejected}},
 	}
 	for _, c := range cases {
 		var tb *TaskBook
@@ -134,9 +139,9 @@ func TestIllegalTransitions(t *testing.T) {
 	all := []State{Submitted, Working, InputRequired, AuthRequired, Completed, Failed, Canceled, Rejected}
 	allowed := map[State][]State{
 		Submitted:     {Working, Canceled, Rejected},
-		Working:       {Completed, Failed, Canceled, InputRequired, AuthRequired},
-		InputRequired: {Working, Canceled},
-		AuthRequired:  {Working, Canceled},
+		Working:       {Completed, Failed, Canceled, Rejected, InputRequired, AuthRequired},
+		InputRequired: {Working, Canceled, Failed, Rejected},
+		AuthRequired:  {Working, Canceled, Failed, Rejected},
 	}
 	// how to reach each state from SUBMITTED
 	reach := map[State][]State{
@@ -163,8 +168,8 @@ func TestIllegalTransitions(t *testing.T) {
 			checked++
 		}
 	}
-	// 64 pairs minus 12 allowed
-	uassert.Equal(t, 52, checked)
+	// 64 pairs minus 17 allowed; terminal states allow nothing
+	uassert.Equal(t, 47, checked)
 }
 
 func TestTransitionUnknownState(t *testing.T) {
@@ -296,4 +301,51 @@ func contains(ss []State, s State) bool {
 func eqState(t *testing.T, want, got State, msgs ...string) {
 	t.Helper()
 	uassert.Equal(t, string(want), string(got), msgs...)
+}
+
+// R1 #10: Submit validates skill and owner.
+func TestSubmitValidates(t *testing.T) {
+	tb := NewTaskBook(5)
+	uassert.PanicsWithMessage(t, cur, "shingle: task skill is required", func() { tb.Submit(alice, "", "x", 1) })
+	uassert.PanicsWithMessage(t, cur, "shingle: task skill longer than 64 bytes", func() {
+		tb.Submit(alice, strings.Repeat("s", 65), "x", 1)
+	})
+	uassert.NotPanics(t, cur, func() { tb.Submit(alice, strings.Repeat("s", 64), "x", 1) })
+	for _, owner := range []address{"", "g1nope", address("x" + alice.String()[1:])} {
+		uassert.PanicsWithMessage(t, cur, "shingle: task owner is not a valid address", func() {
+			tb.Submit(owner, "s", "x", 1)
+		}, owner.String())
+	}
+	uassert.Equal(t, 1, tb.CountByState()[Submitted], "refused submits leave no task")
+}
+
+// R1 #10: result and reason are capped at 512 bytes; a refused transition
+// changes nothing.
+func TestTransitionCaps(t *testing.T) {
+	tb, id := bookAt(Working)
+	uassert.PanicsWithMessage(t, cur, "shingle: task result longer than 512 bytes", func() {
+		tb.Transition(id, Completed, strings.Repeat("r", 513), "", 3)
+	})
+	uassert.PanicsWithMessage(t, cur, "shingle: task reason longer than 512 bytes", func() {
+		tb.Transition(id, Failed, "", strings.Repeat("r", 513), 3)
+	})
+	got, _ := tb.Get(id)
+	eqState(t, Working, got.State)
+	tb.Transition(id, Completed, strings.Repeat("r", 512), strings.Repeat("r", 512), 3)
+	got, _ = tb.Get(id)
+	uassert.Equal(t, 512, len(got.Result))
+}
+
+// Terminal states free the open slot, whichever path led there.
+func TestNewTerminalPathsFreeSlot(t *testing.T) {
+	for _, path := range [][]State{
+		{Working, Rejected}, {Working, InputRequired, Failed}, {Working, AuthRequired, Rejected},
+	} {
+		tb := NewTaskBook(1)
+		id := tb.Submit(alice, "s", "", 1)
+		for i, s := range path {
+			tb.Transition(id, s, "", "", int64(2+i))
+		}
+		uassert.NotPanics(t, cur, func() { tb.Submit(alice, "s", "", 9) })
+	}
 }

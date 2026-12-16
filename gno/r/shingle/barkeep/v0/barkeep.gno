@@ -166,9 +166,11 @@ const adoptSnippet = "Import the package, build a card in `init`, render `:agent
 	"func init() {\n" +
 	"\tcard = shingle.NewCard(\"Barkeep\", \"A tiny tavern counter.\", \"0.1.0\",\n" +
 	"\t\t\"gno.land/r/<you>/barkeep\", \"gnoland-1\", \"https://shingle-tavern.fly.dev\")\n" +
-	"\tcard.AddSkill(shingle.Skill{ID: \"menu\", Name: \"Menu\", Kind: shingle.Read, Function: \"Menu\"})\n" +
+	"\tcard.AddSkill(shingle.Skill{ID: \"menu\", Name: \"Menu\", Kind: shingle.Read, Function: \"Menu\",\n" +
+	"\t\tDescription: \"List what the tavern serves.\"})\n" +
 	"\tcard.AddSkill(shingle.Skill{ID: \"order\", Name: \"Order\", Kind: shingle.Write, Function: \"Order\",\n" +
-	"\t\tParams: []shingle.Param{{Name: \"item\", Type: \"string\"}}})\n" +
+	"\t\tDescription: \"Order one item from the menu.\",\n" +
+	"\t\tParams:      []shingle.Param{{Name: \"item\", Type: \"string\"}}})\n" +
 	"}\n" +
 	"\n" +
 	"func Render(path string) string {\n" +

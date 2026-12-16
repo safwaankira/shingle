@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"gno.land/p/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0"
 	"gno.land/p/nt/avl/v0"
 	"gno.land/p/nt/testutils/v0"
 	"gno.land/p/nt/uassert/v0"
@@ -78,4 +79,21 @@ func TestOwnCardCached(t *testing.T) {
 	uassert.Equal(t, card.Sign("VERIFIED"), cardSign)
 	uassert.Equal(t, cardJSON, Render("agent-card"))
 	uassert.True(t, strings.HasPrefix(Render(""), cardSign))
+}
+
+// R1 #9: every skill in the adoption snippet has a description (AddSkill
+// requires one), and the snippet's card arguments pass NewCard.
+func TestAdoptSnippetValid(t *testing.T) {
+	uassert.Equal(t, 2, strings.Count(adoptSnippet, "card.AddSkill("))
+	uassert.Equal(t, 2, strings.Count(adoptSnippet, "Description: \""))
+	var c realm
+	uassert.NotPanics(t, c, func() {
+		sc := shingle.NewCard("Barkeep", "A tiny tavern counter.", "0.1.0",
+			"gno.land/r/you/barkeep", "gnoland-1", "https://shingle-tavern.fly.dev")
+		sc.AddSkill(shingle.Skill{ID: "menu", Name: "Menu", Kind: shingle.Read, Function: "Menu",
+			Description: "List what the tavern serves."})
+		sc.AddSkill(shingle.Skill{ID: "order", Name: "Order", Kind: shingle.Write, Function: "Order",
+			Description: "Order one item from the menu.",
+			Params:      []shingle.Param{{Name: "item", Type: "string"}}})
+	})
 }

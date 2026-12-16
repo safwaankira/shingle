@@ -36,6 +36,7 @@ const (
 	maxOpenTasks  = 100
 	recentEntries = 10
 	boardTasks    = 50
+	rebumpBlocks  = 100 // a repeat Replace by the same owner within this many blocks keeps its place in "Recent signs"
 
 	statusDraft    = "draft"
 	statusApproved = "approved"
@@ -57,10 +58,11 @@ const deployer address = "g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9"
 var (
 	operator = deployer
 
-	tasks  = shingle.NewTaskBook(maxOpenTasks)
-	drafts = avl.NewTree() // realm path -> *Entry
-	recent = avl.NewTree() // padded height + "|" + path -> path
-	openBy = avl.NewTree() // realm path -> task id of the latest request
+	tasks    = shingle.NewTaskBook(maxOpenTasks)
+	drafts   = avl.NewTree() // realm path -> *Entry
+	recent   = avl.NewTree() // padded height + "|" + path -> path
+	recentAt = avl.NewTree() // realm path -> its key in recent (one per path)
+	openBy   = avl.NewTree() // realm path -> id of its open task; removed when the task ends
 
 	reqDay, opDay     int64 // UTC day of the counters below
 	reqCount, opCount int
@@ -236,23 +238,49 @@ func CompleteDraft(cur realm, id uint64, name, description, spec string) {
 		panic("shingle: already approved")
 	}
 	h := runtime.ChainHeight()
-	tasks.Transition(id, shingle.Completed, realmPath, "", h)
+	finish(id, shingle.Completed, realmPath, "")
 	if old == nil {
 		nDraft++
 	}
-	putEntry(realmPath, old, &Entry{
+	putEntry(realmPath, &Entry{
 		Name: name, Description: description, SkillsSpec: spec,
 		Status: statusDraft, TaskID: id, UpdatedHeight: h,
-	})
+	}, true)
 }
 
 // FailTask moves task id from WORKING to FAILED with a reason. Operator only.
 func FailTask(cur realm, id uint64, reason string) {
 	operatorWrite(cur)
+	checkReason(reason)
+	finish(id, shingle.Failed, "", reason)
+}
+
+// RejectTask moves task id from SUBMITTED or WORKING to REJECTED with a
+// reason. Operator only.
+func RejectTask(cur realm, id uint64, reason string) {
+	operatorWrite(cur)
+	checkReason(reason)
+	t := mustTask(id)
+	if t.State != shingle.Submitted && t.State != shingle.Working {
+		panic("shingle: only a SUBMITTED or WORKING task can be rejected")
+	}
+	finish(id, shingle.Rejected, "", reason)
+}
+
+func checkReason(reason string) {
 	if len(reason) > maxReasonLen {
 		panic("shingle: reason longer than " + strconv.Itoa(maxReasonLen) + " bytes")
 	}
-	tasks.Transition(id, shingle.Failed, "", reason, runtime.ChainHeight())
+}
+
+// finish moves task id to a terminal state and frees its realm path for a
+// new request.
+func finish(id uint64, to shingle.State, result, reason string) {
+	t := mustTask(id)
+	tasks.Transition(id, to, result, reason, runtime.ChainHeight())
+	if v := openBy.Get(t.Input); v != nil && v.(uint64) == id {
+		openBy.Remove(t.Input)
+	}
 }
 
 // CancelTask cancels task id. Only the current operator (tasks are owned by
@@ -260,7 +288,7 @@ func FailTask(cur realm, id uint64, reason string) {
 // rotated-in operator out of older tasks and leave a rotated-out one in).
 func CancelTask(cur realm, id uint64) {
 	operatorWrite(cur)
-	tasks.Transition(id, shingle.Canceled, "", "canceled by operator", runtime.ChainHeight())
+	finish(id, shingle.Canceled, "", "canceled by operator")
 }
 
 // Approve marks the community draft for realmPath as approved. Only the g1
@@ -274,16 +302,17 @@ func Approve(cur realm, realmPath string) {
 	}
 	nDraft--
 	nApproved++
-	putEntry(realmPath, e, &Entry{
+	putEntry(realmPath, &Entry{
 		Name: e.Name, Description: e.Description, SkillsSpec: e.SkillsSpec,
 		Status: statusApproved, TaskID: e.TaskID, ApprovedBy: caller,
 		UpdatedHeight: runtime.ChainHeight(),
-	})
+	}, true)
 }
 
 // Replace publishes the path owner's own card for realmPath, stored as
 // approved. Only the g1 address in the realm path; works with or without a
-// prior draft.
+// prior draft. A repeat Replace by the same owner within 100 blocks updates
+// the card but keeps its place in "Recent signs".
 func Replace(cur realm, realmPath, name, description, spec string) {
 	validatePath(realmPath)
 	caller := assertPathOwner(cur, realmPath)
@@ -295,11 +324,14 @@ func Replace(cur realm, realmPath, name, description, spec string) {
 		nDraft--
 		nApproved++
 	}
-	putEntry(realmPath, old, &Entry{
+	h := runtime.ChainHeight()
+	repeat := old != nil && old.Status == statusApproved && old.ApprovedBy == caller &&
+		h-old.UpdatedHeight < rebumpBlocks
+	putEntry(realmPath, &Entry{
 		Name: name, Description: description, SkillsSpec: spec,
 		Status: statusApproved, ApprovedBy: caller,
-		UpdatedHeight: runtime.ChainHeight(),
-	})
+		UpdatedHeight: h,
+	}, !repeat)
 }
 
 func assertPathOwner(cur realm, realmPath string) address {
@@ -433,12 +465,19 @@ func getEntry(realmPath string) *Entry {
 	return v.(*Entry)
 }
 
-func putEntry(realmPath string, old, e *Entry) {
-	if old != nil {
-		recent.Remove(recentKey(old.UpdatedHeight, realmPath))
-	}
+// putEntry stores e. With bump, the path moves to the top of "Recent
+// signs"; a path is listed there at most once.
+func putEntry(realmPath string, e *Entry, bump bool) {
 	drafts.Set(realmPath, e)
-	recent.Set(recentKey(e.UpdatedHeight, realmPath), realmPath)
+	if v := recentAt.Get(realmPath); v != nil {
+		if !bump {
+			return
+		}
+		recent.Remove(v.(string))
+	}
+	k := recentKey(e.UpdatedHeight, realmPath)
+	recent.Set(k, realmPath)
+	recentAt.Set(realmPath, k)
 }
 
 func recentKey(h int64, realmPath string) string {

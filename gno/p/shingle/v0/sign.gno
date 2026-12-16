@@ -13,11 +13,11 @@ import (
 func (c *Card) Sign(badge string) string {
 	var b strings.Builder
 	b.WriteString("# ")
-	b.WriteString(sanitize.InlineText(c.Name))
+	b.WriteString(sanitize.InlineText(c.name))
 	b.WriteString("\n\n**")
 	b.WriteString(sanitize.InlineText(badge))
 	b.WriteString("**\n\n")
-	writeQuote(&b, c.Description)
+	writeQuote(&b, c.description)
 	b.WriteString("\n## Menu\n\n")
 	b.WriteString("| Skill | Kind | Function |\n")
 	b.WriteString("| --- | --- | --- |\n")

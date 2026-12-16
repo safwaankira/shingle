@@ -35,45 +35,70 @@ func writeSkill() Skill {
 
 func TestNewCardOK(t *testing.T) {
 	c := newTestCard()
-	uassert.Equal(t, "Barkeep", c.Name)
-	uassert.Equal(t, "A tiny tavern menu.", c.Description)
-	uassert.Equal(t, "0.1.0", c.Version)
-	uassert.Equal(t, "gno.land/r/x/barkeep", c.RealmPath)
-	uassert.Equal(t, "gnoland-1", c.ChainID)
-	uassert.Equal(t, "https://gw.example", c.InterfaceURL)
+	uassert.Equal(t, "Barkeep", c.Name())
+	uassert.Equal(t, "A tiny tavern menu.", c.Description())
+	uassert.Equal(t, "0.1.0", c.Version())
+	uassert.Equal(t, "gno.land/r/x/barkeep", c.RealmPath())
+	uassert.Equal(t, "gnoland-1", c.ChainID())
+	uassert.Equal(t, "https://gw.example", c.InterfaceURL())
 	uassert.Equal(t, 0, len(c.Skills()))
+}
+
+// R1 #9: A2A needs a chain id and an absolute interface url.
+func TestNewCardChainIDRequired(t *testing.T) {
+	uassert.PanicsWithMessage(t, cur, "shingle: card chain id is required", func() {
+		NewCard("n", "d", "1", "gno.land/r/x/y", "", "https://gw")
+	})
+}
+
+func TestNewCardInterfaceURL(t *testing.T) {
+	for _, u := range []string{"", "gw.example", "ftp://gw", "javascript:alert(1)", "//gw", "HTTPS://gw"} {
+		uassert.PanicsWithMessage(t, cur, "shingle: card interface url must start with https:// or http://", func() {
+			NewCard("n", "d", "1", "gno.land/r/x/y", "dev", u)
+		}, u)
+	}
+	c := NewCard("n", "d", "1", "gno.land/r/x/y", "dev", "http://localhost:8080//")
+	uassert.Equal(t, "http://localhost:8080", c.InterfaceURL())
+	uassert.True(t, strings.Contains(c.JSON(), `"url":"http://localhost:8080/a2a/gno.land/r/x/y"`))
+}
+
+func TestAddSkillDescriptionRequired(t *testing.T) {
+	c := newTestCard()
+	s := readSkill()
+	s.Description = ""
+	uassert.PanicsWithMessage(t, cur, "shingle: skill description is required", func() { c.AddSkill(s) })
 }
 
 func TestNewCardEmptyName(t *testing.T) {
 	uassert.PanicsWithMessage(t, cur, "shingle: card name is required", func() {
-		NewCard("", "d", "1", "gno.land/r/x/y", "", "")
+		NewCard("", "d", "1", "gno.land/r/x/y", "dev", "https://gw")
 	})
 }
 
 func TestNewCardEmptyDescription(t *testing.T) {
 	uassert.PanicsWithMessage(t, cur, "shingle: card description is required", func() {
-		NewCard("n", "", "1", "gno.land/r/x/y", "", "")
+		NewCard("n", "", "1", "gno.land/r/x/y", "dev", "https://gw")
 	})
 }
 
 func TestNewCardEmptyVersion(t *testing.T) {
 	uassert.PanicsWithMessage(t, cur, "shingle: card version is required", func() {
-		NewCard("n", "d", "", "gno.land/r/x/y", "", "")
+		NewCard("n", "d", "", "gno.land/r/x/y", "dev", "https://gw")
 	})
 }
 
 func TestNewCardEmptyRealmPath(t *testing.T) {
 	uassert.PanicsWithMessage(t, cur, "shingle: card realm path is required", func() {
-		NewCard("n", "d", "1", "", "", "")
+		NewCard("n", "d", "1", "", "dev", "https://gw")
 	})
 }
 
 func TestNewCardDescriptionTooLong(t *testing.T) {
 	uassert.NotPanics(t, cur, func() {
-		NewCard("n", strings.Repeat("a", 500), "1", "gno.land/r/x/y", "", "")
+		NewCard("n", strings.Repeat("a", 500), "1", "gno.land/r/x/y", "dev", "https://gw")
 	})
 	uassert.PanicsWithMessage(t, cur, "shingle: card description longer than 500 bytes", func() {
-		NewCard("n", strings.Repeat("a", 501), "1", "gno.land/r/x/y", "", "")
+		NewCard("n", strings.Repeat("a", 501), "1", "gno.land/r/x/y", "dev", "https://gw")
 	})
 }
 
@@ -234,7 +259,7 @@ func TestJSONNoSkills(t *testing.T) {
 
 func TestJSONEscaping(t *testing.T) {
 	desc := "Say \"hi\" \\ to | the\nbarkeep"
-	c := NewCard("Bar \"Keep\"", desc, "1", "gno.land/r/x/y", "dev", "")
+	c := NewCard("Bar \"Keep\"", desc, "1", "gno.land/r/x/y", "dev", "https://gw")
 	s := writeSkill()
 	s.Description = desc
 	c.AddSkill(s)
@@ -297,7 +322,7 @@ func TestSignWriteSkillsSayYouSign(t *testing.T) {
 
 func TestSignEscaping(t *testing.T) {
 	desc := "Say \"hi\" \\ to | the\nbarkeep"
-	c := NewCard("Evil [x](javascript:alert(1)) <b>", desc, "1", "gno.land/r/x/y", "dev", "")
+	c := NewCard("Evil [x](javascript:alert(1)) <b>", desc, "1", "gno.land/r/x/y", "dev", "https://gw")
 	c.AddSkill(Skill{
 		ID: "e", Name: "a|b\n| --- |", Description: desc, Kind: Write,
 		Function: "F`x`", Params: []Param{{Name: "p|q", Type: "<s>"}},

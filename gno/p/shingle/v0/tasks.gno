@@ -21,8 +21,10 @@ const (
 )
 
 const (
-	MaxTaskInput = 2048
-	MaxListLimit = 50
+	MaxTaskInput  = 2048
+	MaxTaskResult = 512
+	MaxTaskReason = 512
+	MaxListLimit  = 50
 )
 
 var allStates = []State{Submitted, Working, InputRequired, AuthRequired, Completed, Failed, Canceled, Rejected}
@@ -72,20 +74,29 @@ func (tb *TaskBook) IsTerminal(s State) bool {
 	return isTerminal(s)
 }
 
+// canTransition is the A2A lifecycle. Terminal states (COMPLETED, FAILED,
+// CANCELED, REJECTED) have no way out.
 func canTransition(from, to State) bool {
 	switch from {
 	case Submitted:
 		return to == Working || to == Canceled || to == Rejected
 	case Working:
-		return to == Completed || to == Failed || to == Canceled || to == InputRequired || to == AuthRequired
+		return to == Completed || to == Failed || to == Canceled || to == Rejected ||
+			to == InputRequired || to == AuthRequired
 	case InputRequired, AuthRequired:
-		return to == Working || to == Canceled
+		return to == Working || to == Canceled || to == Failed || to == Rejected
 	}
 	return false
 }
 
-// Submit adds a SUBMITTED task and returns its id (ids start at 1).
+// Submit adds a SUBMITTED task and returns its id (ids start at 1). skill
+// must be 1 to MaxSkillID bytes and owner a valid address.
 func (tb *TaskBook) Submit(owner address, skill, input string, height int64) uint64 {
+	required("task skill", skill)
+	maxLen("task skill", skill, MaxSkillID)
+	if !owner.IsValid() {
+		panic("shingle: task owner is not a valid address")
+	}
 	if len(input) > MaxTaskInput {
 		panic("shingle: task input longer than " + strconv.Itoa(MaxTaskInput) + " bytes")
 	}
@@ -117,8 +128,11 @@ func (tb *TaskBook) Get(id uint64) (Task, bool) {
 	return *t, true
 }
 
-// Transition moves task id to state to, recording result and reason.
+// Transition moves task id to state to, recording result and reason (each
+// at most 512 bytes).
 func (tb *TaskBook) Transition(id uint64, to State, result, reason string, height int64) {
+	maxLen("task result", result, MaxTaskResult)
+	maxLen("task reason", reason, MaxTaskReason)
 	t := tb.mustGet(id)
 	tb.move(t, to, height)
 	t.Result = result

@@ -58,9 +58,11 @@ func main(cur realm) {
 // func init() {
 // 	card = shingle.NewCard("Barkeep", "A tiny tavern counter.", "0.1.0",
 // 		"gno.land/r/<you>/barkeep", "gnoland-1", "https://shingle-tavern.fly.dev")
-// 	card.AddSkill(shingle.Skill{ID: "menu", Name: "Menu", Kind: shingle.Read, Function: "Menu"})
+// 	card.AddSkill(shingle.Skill{ID: "menu", Name: "Menu", Kind: shingle.Read, Function: "Menu",
+// 		Description: "List what the tavern serves."})
 // 	card.AddSkill(shingle.Skill{ID: "order", Name: "Order", Kind: shingle.Write, Function: "Order",
-// 		Params: []shingle.Param{{Name: "item", Type: "string"}}})
+// 		Description: "Order one item from the menu.",
+// 		Params:      []shingle.Param{{Name: "item", Type: "string"}}})
 // }
 //
 // func Render(path string) string {
@@ -100,9 +102,11 @@ func main(cur realm) {
 // func init() {
 // 	card = shingle.NewCard("Barkeep", "A tiny tavern counter.", "0.1.0",
 // 		"gno.land/r/<you>/barkeep", "gnoland-1", "https://shingle-tavern.fly.dev")
-// 	card.AddSkill(shingle.Skill{ID: "menu", Name: "Menu", Kind: shingle.Read, Function: "Menu"})
+// 	card.AddSkill(shingle.Skill{ID: "menu", Name: "Menu", Kind: shingle.Read, Function: "Menu",
+// 		Description: "List what the tavern serves."})
 // 	card.AddSkill(shingle.Skill{ID: "order", Name: "Order", Kind: shingle.Write, Function: "Order",
-// 		Params: []shingle.Param{{Name: "item", Type: "string"}}})
+// 		Description: "Order one item from the menu.",
+// 		Params:      []shingle.Param{{Name: "item", Type: "string"}}})
 // }
 //
 // func Render(path string) string {

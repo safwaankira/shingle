@@ -359,7 +359,7 @@ func TestBuildCardSpec(t *testing.T) {
 	uassert.Equal(t, "write", string(sk[1].Kind))
 	uassert.Equal(t, "item", sk[1].Params[0].Name)
 	uassert.Equal(t, "string", sk[1].Params[0].Type)
-	uassert.Equal(t, "https://shingle-tavern.fly.dev", c.InterfaceURL)
+	uassert.Equal(t, "https://shingle-tavern.fly.dev", c.InterfaceURL())
 }
 
 func TestBuildCardSpecErrors(t *testing.T) {
@@ -384,6 +384,7 @@ func TestBuildCardSpecErrors(t *testing.T) {
 		buildCard("gno.land/r/x/y", "N", "D", "a\tread\tA\t-\t"+strings.Repeat("d", 301))
 	})
 	uassert.PanicsWithMessage(t, c, "shingle: card name is required", func() { buildCard("gno.land/r/x/y", "", "D", goodSpec) })
+	uassert.PanicsWithMessage(t, c, "shingle: skill description is required", func() { buildCard("gno.land/r/x/y", "N", "D", "a\tread\tA\t-\t") })
 	// exactly 32 lines is fine
 	var lines []string
 	for i := 0; i < 32; i++ {
@@ -500,4 +501,136 @@ func TestSpecCapExact(t *testing.T) {
 	}
 	uassert.NotPanics(t, c, func() { buildCard("gno.land/r/x/y", "N", "D", spec) })
 	uassert.PanicsWithMessage(t, c, "shingle: spec longer than 4096 bytes", func() { buildCard("gno.land/r/x/y", "N", "D", spec+"\n") })
+}
+
+// ---- reject (R1 #10) ----
+
+func TestRejectTask(cur realm, t *testing.T) {
+	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
+	a := RequestDraft(cross(cur), alicePath("rej-a"))
+	b := RequestDraft(cross(cur), alicePath("rej-b"))
+	ClaimTask(cross(cur), b)
+
+	testing.SetRealm(testing.NewUserRealm(alice))
+	uassert.AbortsWithMessage(t, cur, "shingle: operator only", func() { RejectTask(cross(cur), a, "no") })
+
+	testing.SetRealm(testing.NewUserRealm(op))
+	uassert.AbortsWithMessage(t, cur, "shingle: reason longer than 200 bytes", func() {
+		RejectTask(cross(cur), a, strings.Repeat("r", 201))
+	})
+	RejectTask(cross(cur), a, "not a realm")
+	RejectTask(cross(cur), b, "source too large")
+	uassert.True(t, strings.Contains(TaskJSON(a), `"state":"TASK_STATE_REJECTED","result":"","reason":"not a realm"`), TaskJSON(a))
+	uassert.True(t, strings.Contains(TaskJSON(b), `"state":"TASK_STATE_REJECTED","result":"","reason":"source too large"`), TaskJSON(b))
+
+	const notRejectable = "shingle: only a SUBMITTED or WORKING task can be rejected"
+	uassert.AbortsWithMessage(t, cur, notRejectable, func() { RejectTask(cross(cur), a, "again") })
+	c := draftFor(cur, alicePath("rej-c"))
+	testing.SetRealm(testing.NewUserRealm(op))
+	uassert.AbortsWithMessage(t, cur, notRejectable, func() { RejectTask(cross(cur), c, "late") })
+	uassert.AbortsWithMessage(t, cur, "shingle: task 999999 not found", func() { RejectTask(cross(cur), 999999, "x") })
+}
+
+// ---- openBy (R1 #11) ----
+
+// Every terminal transition frees the path: openBy has no entry left and a
+// new request gets a new id.
+func TestOpenByClearedOnTerminal(cur realm, t *testing.T) {
+	end := map[string]func(id uint64){
+		"complete": func(id uint64) {
+			ClaimTask(cross(cur), id)
+			CompleteDraft(cross(cur), id, "n", "d", goodSpec)
+		},
+		"fail": func(id uint64) {
+			ClaimTask(cross(cur), id)
+			FailTask(cross(cur), id, "x")
+		},
+		"cancel": func(id uint64) { CancelTask(cross(cur), id) },
+		"reject": func(id uint64) { RejectTask(cross(cur), id, "x") },
+	}
+	for name, f := range end {
+		p := alicePath("open-" + name)
+		testing.SetRealm(testing.NewUserRealm(op))
+		resetCaps()
+		id := RequestDraft(cross(cur), p)
+		uassert.True(t, openBy.Get(p) != nil, name)
+		f(id)
+		uassert.True(t, openBy.Get(p) == nil, name+" left openBy set")
+		if name != "complete" {
+			again := RequestDraft(cross(cur), p)
+			uassert.NotEqual(t, id, again, name)
+			CancelTask(cross(cur), again)
+			uassert.True(t, openBy.Get(p) == nil, name)
+		}
+	}
+}
+
+// ---- recent signs (R1 #11) ----
+
+func recentPaths() []string {
+	var out []string
+	recent.ReverseIterate("", "", func(_ string, v any) bool {
+		out = append(out, v.(string))
+		return false
+	})
+	return out
+}
+
+// newerThan reports whether path x is listed above path y in recent.
+// (Unit tests share realm state but each restarts at height 123, so
+// absolute positions are not stable across tests.)
+func newerThan(x, y string) bool {
+	got := recentPaths()
+	return indexOf(got, x) >= 0 && indexOf(got, x) < indexOf(got, y)
+}
+
+func indexOf(ss []string, s string) int {
+	for i, x := range ss {
+		if x == s {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestReplaceRepeatDoesNotRebump(cur realm, t *testing.T) {
+	a, b := alicePath("bump-a"), alicePath("bump-b")
+	testing.SetRealm(testing.NewUserRealm(alice))
+	Replace(cross(cur), a, "A", "a", goodSpec)
+	testing.SkipHeights(1)
+	Replace(cross(cur), b, "B", "b", goodSpec)
+	testing.SkipHeights(99)                     // 100 blocks after a's first Replace
+	Replace(cross(cur), b, "B2", "b", goodSpec) // b: 99 blocks, no bump
+	Replace(cross(cur), a, "A2", "a", goodSpec) // a: 100 blocks, bumps
+	uassert.True(t, newerThan(a, b), "a (100 blocks) must bump above b (99 blocks)")
+	testing.SkipHeights(1)
+	Replace(cross(cur), b, "B3", "b", goodSpec) // b: still within 100 of its last Replace
+	uassert.True(t, newerThan(a, b), "b must not re-bump")
+	uassert.Equal(t, "B3", getEntry(b).Name, "the card itself is updated")
+
+	// de-duplicated: each path appears once, and recent matches recentAt
+	seen := map[string]bool{}
+	for _, p := range recentPaths() {
+		uassert.False(t, seen[p], "duplicate "+p)
+		seen[p] = true
+	}
+	uassert.Equal(t, len(seen), recentAt.Size())
+	uassert.Equal(t, drafts.Size(), recent.Size())
+}
+
+// A Replace by the owner after an operator draft or an approval always
+// bumps (only a repeat Replace is held back).
+func TestReplaceAfterDraftBumps(cur realm, t *testing.T) {
+	a, b := alicePath("bump-c"), alicePath("bump-d")
+	draftFor(cur, a)
+	testing.SkipHeights(1)
+	draftFor(cur, b)
+	testing.SkipHeights(1)
+	testing.SetRealm(testing.NewUserRealm(alice))
+	Replace(cross(cur), a, "A", "a", goodSpec)
+	uassert.True(t, newerThan(a, b), "owner Replace after a draft must bump")
+	testing.SkipHeights(1)
+	Approve(cross(cur), b)
+	uassert.True(t, newerThan(b, a), "Approve must bump")
 }

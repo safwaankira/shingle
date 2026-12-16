@@ -55,32 +55,45 @@ type Skill struct {
 	Params                []Param
 }
 
-// Card is a realm's agent card.
+// Card is a realm's agent card. Build it with NewCard and AddSkill; read it
+// with the getters, JSON and Sign.
 type Card struct {
-	Name, Description, Version, RealmPath, ChainID, InterfaceURL string
+	name, description, version, realmPath, chainID, interfaceURL string
 
 	skills []Skill
 }
 
-// NewCard builds a card with no skills.
+// NewCard builds a card with no skills. chainID is required; interfaceURL
+// must start with https:// or http:// and loses any trailing "/".
 func NewCard(name, description, version, realmPath, chainID, interfaceURL string) *Card {
 	required("card name", name)
 	required("card description", description)
 	required("card version", version)
 	required("card realm path", realmPath)
+	required("card chain id", chainID)
 	maxLen("card name", name, MaxCardName)
 	maxLen("card description", description, MaxCardDescription)
 	maxLen("card version", version, MaxVersion)
 	maxLen("card realm path", realmPath, MaxRealmPath)
+	if !strings.HasPrefix(interfaceURL, "https://") && !strings.HasPrefix(interfaceURL, "http://") {
+		panic("shingle: card interface url must start with https:// or http://")
+	}
 	return &Card{
-		Name:         name,
-		Description:  description,
-		Version:      version,
-		RealmPath:    realmPath,
-		ChainID:      chainID,
-		InterfaceURL: interfaceURL,
+		name:         name,
+		description:  description,
+		version:      version,
+		realmPath:    realmPath,
+		chainID:      chainID,
+		interfaceURL: strings.TrimRight(interfaceURL, "/"),
 	}
 }
+
+func (c *Card) Name() string         { return c.name }
+func (c *Card) Description() string  { return c.description }
+func (c *Card) Version() string      { return c.version }
+func (c *Card) RealmPath() string    { return c.realmPath }
+func (c *Card) ChainID() string      { return c.chainID }
+func (c *Card) InterfaceURL() string { return c.interfaceURL }
 
 // AddSkill validates s and appends it to the card. Tags always end up
 // containing the skill kind and "gno".
@@ -98,6 +111,7 @@ func (c *Card) AddSkill(s Skill) {
 	if s.Kind != Read && s.Kind != Write {
 		panic("shingle: skill kind must be read or write")
 	}
+	required("skill description", s.Description)
 	maxLen("skill id", s.ID, MaxSkillID)
 	maxLen("skill name", s.Name, MaxSkillName)
 	maxLen("skill description", s.Description, MaxSkillDescription)
@@ -147,21 +161,21 @@ func (c *Card) Skills() []Skill {
 func (c *Card) JSON() string {
 	var b strings.Builder
 	b.WriteString(`{"name":`)
-	b.WriteString(Quote(c.Name))
+	b.WriteString(Quote(c.name))
 	b.WriteString(`,"description":`)
-	b.WriteString(Quote(c.Description))
+	b.WriteString(Quote(c.description))
 	b.WriteString(`,"version":`)
-	b.WriteString(Quote(c.Version))
+	b.WriteString(Quote(c.version))
 	b.WriteString(`,"supportedInterfaces":[{"url":`)
-	b.WriteString(Quote(c.InterfaceURL + "/a2a/" + c.RealmPath))
+	b.WriteString(Quote(c.interfaceURL + "/a2a/" + c.realmPath))
 	b.WriteString(`,"protocolBinding":"JSONRPC","protocolVersion":"1.0"}]`)
 
 	b.WriteString(`,"capabilities":{"streaming":false,"pushNotifications":false,"extensions":[{"uri":`)
 	b.WriteString(Quote(ExtensionURI))
 	b.WriteString(`,"description":"Gno realm binding","required":false,"params":{"chainId":`)
-	b.WriteString(Quote(c.ChainID))
+	b.WriteString(Quote(c.chainID))
 	b.WriteString(`,"realmPath":`)
-	b.WriteString(Quote(c.RealmPath))
+	b.WriteString(Quote(c.realmPath))
 	b.WriteString(`,"functions":[`)
 	for i, s := range c.skills {
 		if i > 0 {
