@@ -9,7 +9,8 @@ import (
 // Sign renders the card as gnoweb markdown: the name as a heading, the badge
 // (e.g. "VERIFIED"), the description as a blockquote and a "Menu" table of
 // skills. Every field is escaped as inline text, so no field can open a
-// link, image, HTML tag or new block; write skills are marked "you sign".
+// link, image, HTML tag or new block; write skills are marked "you sign",
+// except write skills tagged "operator", which are marked "operator only".
 func (c *Card) Sign(badge string) string {
 	var b strings.Builder
 	b.WriteString("# ")
@@ -25,6 +26,9 @@ func (c *Card) Sign(badge string) string {
 		kind := string(s.Kind)
 		if s.Kind == Write {
 			kind = "write, you sign"
+			if hasString(s.Tags, "operator") {
+				kind = "operator only"
+			}
 		}
 		b.WriteString("| ")
 		b.WriteString(sanitize.TableCell(s.Name))

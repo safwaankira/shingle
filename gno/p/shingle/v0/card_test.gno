@@ -62,6 +62,51 @@ func TestNewCardInterfaceURL(t *testing.T) {
 	uassert.True(t, strings.Contains(c.JSON(), `"url":"http://localhost:8080/a2a/gno.land/r/x/y"`))
 }
 
+// R1-fix2 #1: the interface url needs a host, no whitespace, max 200 bytes;
+// only slashes after the host are trimmed.
+func TestNewCardInterfaceURLHost(t *testing.T) {
+	bad := map[string]string{
+		"https://":                            "shingle: card interface url needs a host",
+		"http://":                             "shingle: card interface url needs a host",
+		"http:///":                            "shingle: card interface url needs a host",
+		"https:///gw":                         "shingle: card interface url needs a host",
+		"https://a b":                         "shingle: card interface url has whitespace",
+		"https://gw\t/x":                      "shingle: card interface url has whitespace",
+		"https://gw/\n":                       "shingle: card interface url has whitespace",
+		"https://gw\u00a0":                    "shingle: card interface url has whitespace",
+		" https://gw":                         "shingle: card interface url must start with https:// or http://",
+		"https://" + strings.Repeat("a", 193): "shingle: card interface url longer than 200 bytes",
+	}
+	for u, msg := range bad {
+		uassert.PanicsWithMessage(t, cur, msg, func() { NewCard("n", "d", "1", "gno.land/r/x/y", "dev", u) }, u)
+	}
+	ok := map[string]string{
+		"https://gw":                          "https://gw",
+		"https://gw/":                         "https://gw",
+		"https://gw///":                       "https://gw",
+		"https://gw/base/":                    "https://gw/base",
+		"http://127.0.0.1:8080":               "http://127.0.0.1:8080",
+		"https://" + strings.Repeat("a", 192): "https://" + strings.Repeat("a", 192),
+	}
+	for u, want := range ok {
+		uassert.Equal(t, want, NewCard("n", "d", "1", "gno.land/r/x/y", "dev", u).InterfaceURL(), u)
+	}
+}
+
+// R1-fix2 #1: chain id is at most 64 bytes of [a-z0-9-].
+func TestNewCardChainIDFormat(t *testing.T) {
+	for _, id := range []string{"dev", "onyx-1", "gnoland-1", strings.Repeat("a", 64)} {
+		uassert.Equal(t, id, NewCard("n", "d", "1", "gno.land/r/x/y", id, "https://gw").ChainID())
+	}
+	const msg = "shingle: card chain id must match [a-z0-9-]+"
+	for _, id := range []string{"Gnoland-1", "dev 1", "dev_1", "dev\n", "test.1", "\"x"} {
+		uassert.PanicsWithMessage(t, cur, msg, func() { NewCard("n", "d", "1", "gno.land/r/x/y", id, "https://gw") }, id)
+	}
+	uassert.PanicsWithMessage(t, cur, "shingle: card chain id longer than 64 bytes", func() {
+		NewCard("n", "d", "1", "gno.land/r/x/y", strings.Repeat("a", 65), "https://gw")
+	})
+}
+
 func TestAddSkillDescriptionRequired(t *testing.T) {
 	c := newTestCard()
 	s := readSkill()
@@ -310,6 +355,22 @@ func TestSignLayout(t *testing.T) {
 	uassert.True(t, strings.Contains(out, "## Menu\n\n| Skill | Kind | Function |\n| --- | --- | --- |\n"), out)
 	uassert.True(t, strings.Contains(out, "| Menu | read | Menu\\(\\) |\n"), out)
 	uassert.True(t, strings.Contains(out, "| Order | write, you sign | Order\\(item string\\) |\n"), out)
+}
+
+// R1-fix2 #4: a write skill tagged "operator" is run by a service key, so
+// the sign says "operator only", not "you sign".
+func TestSignOperatorWriteSkill(t *testing.T) {
+	c := newTestCard()
+	w := writeSkill()
+	w.Tags = []string{"operator"}
+	c.AddSkill(w)
+	r := readSkill()
+	r.Tags = []string{"operator"}
+	c.AddSkill(r)
+	out := c.Sign("X")
+	uassert.True(t, strings.Contains(out, "| Order | operator only | Order\\(item string\\) |\n"), out)
+	uassert.True(t, strings.Contains(out, "| Menu | read | Menu\\(\\) |\n"), out)
+	uassert.False(t, strings.Contains(out, "you sign"), out)
 }
 
 func TestSignWriteSkillsSayYouSign(t *testing.T) {

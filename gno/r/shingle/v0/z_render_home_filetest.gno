@@ -55,7 +55,7 @@ func main(cur realm) {
 //
 // | Skill | Kind | Function |
 // | --- | --- | --- |
-// | Draft a card | write, you sign | RequestDraft\(realmPath string\) |
+// | Draft a card | operator only | RequestDraft\(realmPath string\) |
 // | Get a card | read | CardJSON\(realmPath string\) |
 // | Task status | read | TaskJSON\(id uint64\) |
 // | Approve a draft | write, you sign | Approve\(realmPath string\) |
@@ -93,7 +93,7 @@ func main(cur realm) {
 //
 // | Skill | Kind | Function |
 // | --- | --- | --- |
-// | Draft a card | write, you sign | RequestDraft\(realmPath string\) |
+// | Draft a card | operator only | RequestDraft\(realmPath string\) |
 // | Get a card | read | CardJSON\(realmPath string\) |
 // | Task status | read | TaskJSON\(id uint64\) |
 // | Approve a draft | write, you sign | Approve\(realmPath string\) |

@@ -26,6 +26,8 @@ const (
 	MaxCardDescription  = 500
 	MaxVersion          = 32
 	MaxRealmPath        = 200
+	MaxChainID          = 64
+	MaxInterfaceURL     = 200
 	MaxSkills           = 32 // count
 	MaxSkillID          = 64
 	MaxSkillName        = 100
@@ -63,8 +65,10 @@ type Card struct {
 	skills []Skill
 }
 
-// NewCard builds a card with no skills. chainID is required; interfaceURL
-// must start with https:// or http:// and loses any trailing "/".
+// NewCard builds a card with no skills. chainID is required, at most 64
+// bytes of [a-z0-9-]. interfaceURL is at most 200 bytes: http:// or https://,
+// then a non-empty host, no whitespace; trailing "/" after the host is
+// dropped.
 func NewCard(name, description, version, realmPath, chainID, interfaceURL string) *Card {
 	required("card name", name)
 	required("card description", description)
@@ -75,8 +79,9 @@ func NewCard(name, description, version, realmPath, chainID, interfaceURL string
 	maxLen("card description", description, MaxCardDescription)
 	maxLen("card version", version, MaxVersion)
 	maxLen("card realm path", realmPath, MaxRealmPath)
-	if !strings.HasPrefix(interfaceURL, "https://") && !strings.HasPrefix(interfaceURL, "http://") {
-		panic("shingle: card interface url must start with https:// or http://")
+	maxLen("card chain id", chainID, MaxChainID)
+	if !validChainID(chainID) {
+		panic("shingle: card chain id must match [a-z0-9-]+")
 	}
 	return &Card{
 		name:         name,
@@ -84,8 +89,49 @@ func NewCard(name, description, version, realmPath, chainID, interfaceURL string
 		version:      version,
 		realmPath:    realmPath,
 		chainID:      chainID,
-		interfaceURL: strings.TrimRight(interfaceURL, "/"),
+		interfaceURL: checkInterfaceURL(interfaceURL),
 	}
+}
+
+func validChainID(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// checkInterfaceURL panics unless u is http:// or https://, a non-empty
+// host and no whitespace, at most MaxInterfaceURL bytes. It returns u with
+// trailing "/" after the host removed.
+func checkInterfaceURL(u string) string {
+	maxLen("card interface url", u, MaxInterfaceURL)
+	var rest string
+	switch {
+	case strings.HasPrefix(u, "https://"):
+		rest = u[len("https://"):]
+	case strings.HasPrefix(u, "http://"):
+		rest = u[len("http://"):]
+	default:
+		panic("shingle: card interface url must start with https:// or http://")
+	}
+	for _, r := range u {
+		if r <= ' ' || r == 0x7f || r == 0x85 || r == 0xa0 || r == 0x1680 ||
+			(r >= 0x2000 && r <= 0x200a) || r == 0x2028 || r == 0x2029 ||
+			r == 0x202f || r == 0x205f || r == 0x3000 {
+			panic("shingle: card interface url has whitespace")
+		}
+	}
+	host := rest
+	if i := strings.Index(rest, "/"); i >= 0 {
+		host = rest[:i]
+	}
+	if host == "" {
+		panic("shingle: card interface url needs a host")
+	}
+	return u[:len(u)-len(rest)] + host + strings.TrimRight(rest[len(host):], "/")
 }
 
 func (c *Card) Name() string         { return c.name }

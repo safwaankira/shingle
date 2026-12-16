@@ -330,7 +330,10 @@ func TestCompleteDraftRefusesApproved(cur realm, t *testing.T) {
 
 func TestReplace(cur realm, t *testing.T) {
 	p := alicePath("replace")
+	d0, a0 := nDraft, nApproved
 	draftFor(cur, p)
+	uassert.Equal(t, d0+1, nDraft)
+	uassert.Equal(t, a0, nApproved)
 	testing.SetRealm(testing.NewUserRealm(bob))
 	uassert.AbortsWithMessage(t, cur, "shingle: only the address in the realm path can do this", func() {
 		Replace(cross(cur), p, "n", "d", goodSpec)
@@ -342,9 +345,17 @@ func TestReplace(cur realm, t *testing.T) {
 	uassert.Equal(t, alice, e.ApprovedBy)
 	uassert.Equal(t, uint64(0), e.TaskID)
 	uassert.True(t, strings.Contains(CardJSON(p), `"name":"Alice's"`))
-	// replace again
+	uassert.Equal(t, d0, nDraft, "draft -> approved")
+	uassert.Equal(t, a0+1, nApproved, "draft -> approved")
+	// replace again: counts do not move
 	Replace(cross(cur), p, "Alice v2", "Second.", "menu\tread\tMenu\t-\tShow it.")
 	uassert.Equal(t, "Alice v2", getEntry(p).Name)
+	uassert.Equal(t, d0, nDraft)
+	uassert.Equal(t, a0+1, nApproved)
+	// a fresh Replace with no prior entry adds one approved card
+	Replace(cross(cur), alicePath("replace-new"), "New", "d", goodSpec)
+	uassert.Equal(t, d0, nDraft)
+	uassert.Equal(t, a0+2, nApproved)
 }
 
 // ---- spec parsing ----
@@ -594,20 +605,32 @@ func indexOf(ss []string, s string) int {
 	return -1
 }
 
+// R1-fix2 #5: the cooldown runs from the last bump. A repeat Replace inside
+// it keeps the original UpdatedHeight, so repeats cannot slide the window.
 func TestReplaceRepeatDoesNotRebump(cur realm, t *testing.T) {
 	a, b := alicePath("bump-a"), alicePath("bump-b")
 	testing.SetRealm(testing.NewUserRealm(alice))
 	Replace(cross(cur), a, "A", "a", goodSpec)
+	h0 := getEntry(a).UpdatedHeight
 	testing.SkipHeights(1)
 	Replace(cross(cur), b, "B", "b", goodSpec)
+	uassert.Equal(t, h0+1, getEntry(b).UpdatedHeight)
 	testing.SkipHeights(99)                     // 100 blocks after a's first Replace
 	Replace(cross(cur), b, "B2", "b", goodSpec) // b: 99 blocks, no bump
+	uassert.Equal(t, h0+1, getEntry(b).UpdatedHeight, "repeat keeps the bump height")
+	uassert.Equal(t, "B2", getEntry(b).Name, "the card itself is updated")
 	Replace(cross(cur), a, "A2", "a", goodSpec) // a: 100 blocks, bumps
+	uassert.Equal(t, h0+100, getEntry(a).UpdatedHeight)
 	uassert.True(t, newerThan(a, b), "a (100 blocks) must bump above b (99 blocks)")
 	testing.SkipHeights(1)
-	Replace(cross(cur), b, "B3", "b", goodSpec) // b: still within 100 of its last Replace
-	uassert.True(t, newerThan(a, b), "b must not re-bump")
-	uassert.Equal(t, "B3", getEntry(b).Name, "the card itself is updated")
+	Replace(cross(cur), b, "B3", "b", goodSpec) // b: 100 blocks since its last bump (not since B2)
+	uassert.Equal(t, h0+101, getEntry(b).UpdatedHeight)
+	uassert.True(t, newerThan(b, a), "b bumps 100 blocks after its last bump")
+	testing.SkipHeights(1)
+	Replace(cross(cur), a, "A3", "a", goodSpec) // a: 1 block since its bump
+	uassert.True(t, newerThan(b, a), "a must not re-bump")
+	uassert.Equal(t, h0+100, getEntry(a).UpdatedHeight)
+	uassert.Equal(t, "A3", getEntry(a).Name, "the card itself is updated")
 
 	// de-duplicated: each path appears once, and recent matches recentAt
 	seen := map[string]bool{}
@@ -680,4 +703,111 @@ func TestRedraftExistingDraft(cur realm, t *testing.T) {
 	}
 	uassert.Equal(t, 1, n)
 	uassert.True(t, strings.Contains(renderEntry(p), "from task "+strconv.FormatUint(second, 10)+","))
+}
+
+// ---- counters (R1-fix2 #2) ----
+
+// Refused operator calls leave reqCount and opCount where they were: the
+// counters move only after every check has passed. (Unit tests keep state
+// after an abort, unlike a reverted tx, so this checks the guard order.)
+func TestRefusedCallsDoNotCount(cur realm, t *testing.T) {
+	testing.SetRealm(testing.NewUserRealm(op))
+	resetCaps()
+	id := RequestDraft(cross(cur), alicePath("count"))
+	uassert.Equal(t, 1, reqCount, "a passing call counts")
+	uassert.Equal(t, 1, opCount, "a passing call counts")
+
+	refused := map[string]func(){
+		"shingle: realm path has an invalid segment":                   func() { RequestDraft(cross(cur), "gno.land/r/x/") },
+		"shingle: task 999999 not found":                               func() { ClaimTask(cross(cur), 999999) },
+		"shingle: spec line 1 must have 5 tab-separated fields":        func() { CompleteDraft(cross(cur), id, "n", "d", "nope") },
+		"illegal transition TASK_STATE_SUBMITTED -> TASK_STATE_FAILED": func() { FailTask(cross(cur), id, "x") },
+		"shingle: reason longer than 200 bytes":                        func() { RejectTask(cross(cur), id, strings.Repeat("r", 201)) },
+	}
+	for msg, f := range refused {
+		uassert.AbortsWithMessage(t, cur, msg, f)
+		uassert.Equal(t, 1, reqCount, msg)
+		uassert.Equal(t, 1, opCount, msg)
+	}
+
+	// request cap reached: neither counter moves
+	reqCount = maxDailyReqs
+	uassert.AbortsWithMessage(t, cur, "shingle: daily request cap reached", func() { RequestDraft(cross(cur), alicePath("count2")) })
+	uassert.Equal(t, maxDailyReqs, reqCount)
+	uassert.Equal(t, 1, opCount)
+
+	// operator cap reached
+	opCount = maxDailyWrite
+	uassert.AbortsWithMessage(t, cur, "shingle: daily operator write cap reached", func() { CancelTask(cross(cur), id) })
+	uassert.Equal(t, maxDailyWrite, opCount)
+
+	// a non-operator is refused before anything counts
+	resetCaps()
+	testing.SetRealm(testing.NewUserRealm(alice))
+	uassert.AbortsWithMessage(t, cur, "shingle: operator only", func() { CancelTask(cross(cur), id) })
+	uassert.Equal(t, 0, opCount)
+
+	testing.SetRealm(testing.NewUserRealm(op))
+	CancelTask(cross(cur), id)
+	uassert.Equal(t, 1, opCount)
+	uassert.Equal(t, 0, reqCount)
+}
+
+func TestDailyRequestCapIsFive(t *testing.T) {
+	uassert.Equal(t, 5, maxDailyReqs)
+}
+
+// ---- truncation (R1-fix2 #6) ----
+
+// The home page lists only the newest recentEntries (10) signs.
+func TestRecentEntriesTruncated(cur realm, t *testing.T) {
+	testing.SetRealm(testing.NewUserRealm(alice))
+	testing.SkipHeights(1000000) // above every entry earlier tests left behind
+	for i := 0; i < recentEntries+2; i++ {
+		testing.SkipHeights(1)
+		Replace(cross(cur), alicePath("trunc"+strconv.Itoa(i)), "T", "t", goodSpec)
+	}
+	urequire.True(t, recent.Size() > recentEntries)
+	home := renderHome()
+	sec := home[strings.Index(home, "## Recent signs"):]
+	sec = sec[:strings.Index(sec, "[Task board]")]
+	uassert.Equal(t, recentEntries, strings.Count(sec, "\n- ["), sec)
+	for i := 2; i < recentEntries+2; i++ {
+		uassert.True(t, strings.Contains(sec, ":r/"+alice.String()+"/trunc"+strconv.Itoa(i)+")"), strconv.Itoa(i))
+	}
+	uassert.False(t, strings.Contains(sec, "/trunc0)"), "oldest must be cut")
+	uassert.False(t, strings.Contains(sec, "/trunc1)"), "oldest must be cut")
+}
+
+// The task board shows only the newest boardTasks (50) tasks.
+func TestBoardTasksTruncated(cur realm, t *testing.T) {
+	testing.SetRealm(testing.NewUserRealm(op))
+	var ids []uint64
+	for i := 0; i < boardTasks+1; i++ {
+		resetCaps()
+		id := RequestDraft(cross(cur), alicePath("board"+strconv.Itoa(i)))
+		CancelTask(cross(cur), id)
+		ids = append(ids, id)
+	}
+	board := renderTasks()
+	uassert.Equal(t, boardTasks, strings.Count(board, "\n| ")-2, "header and separator rows excluded")
+	newest := strconv.FormatUint(ids[len(ids)-1], 10)
+	uassert.True(t, strings.Contains(board, "| --- |\n| "+newest+" | CANCELED |"), board[:200])
+	uassert.False(t, strings.Contains(board, "/board0 |"), "oldest must be cut")
+	uassert.True(t, strings.Contains(board, "/board1 |"))
+}
+
+// ---- cross-realm caller (R1-fix2 #6) ----
+
+// A code realm, even one deployed under the path owner's namespace, has its
+// own address and cannot approve or replace the owner's card.
+func TestCodeRealmCannotApproveOthersPath(cur realm, t *testing.T) {
+	p := alicePath("coderealm")
+	draftFor(cur, p)
+	testing.SetRealm(testing.NewCodeRealm("gno.land/r/" + alice.String() + "/evil"))
+	const msg = "shingle: only the address in the realm path can do this"
+	uassert.AbortsWithMessage(t, cur, msg, func() { Approve(cross(cur), p) })
+	uassert.AbortsWithMessage(t, cur, msg, func() { Replace(cross(cur), p, "Evil", "e", goodSpec) })
+	uassert.Equal(t, "draft", CardStatus(p))
+	uassert.Equal(t, "Demo", getEntry(p).Name)
 }

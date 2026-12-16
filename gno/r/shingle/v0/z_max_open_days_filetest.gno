@@ -11,15 +11,15 @@ import (
 
 const op address = "g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9"
 
-// Open tasks carry over between UTC days: with 10 requests a day, the
-// 100-open-task limit is reached on day 10, and the daily reset does not
+// Open tasks carry over between UTC days: with 5 requests a day, the
+// 100-open-task limit is reached on day 20, and the daily reset does not
 // free any slot. Only a terminal transition does.
 func main(cur realm) {
 	start := time.Now().Unix() / 86400
 	n := 0
-	for day := 0; day < 10; day++ {
+	for day := 0; day < 20; day++ {
 		testing.SetRealm(testing.NewUserRealm(op))
-		for i := 0; i < 10; i++ {
+		for i := 0; i < 5; i++ {
 			shingle.RequestDraft(cross(cur), "gno.land/r/demo/open"+strconv.Itoa(n))
 			n++
 		}
@@ -41,7 +41,7 @@ func main(cur realm) {
 }
 
 // Output:
-// days passed: 10 open: 100
+// days passed: 20 open: 100
 // shingle: too many open tasks (max 100)
 // shingle: too many open tasks (max 100)
 // new id 101

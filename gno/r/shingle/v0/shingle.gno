@@ -31,7 +31,7 @@ const (
 	maxSpecLines  = 32
 	maxSpecBytes  = 4096
 	maxReasonLen  = 200
-	maxDailyReqs  = 10 // RequestDraft calls per UTC day
+	maxDailyReqs  = 5  // new RequestDraft tasks per UTC day (~7.7 KB deposit each)
 	maxDailyWrite = 60 // all operator writes together per UTC day
 	maxOpenTasks  = 100
 	recentEntries = 10
@@ -151,17 +151,21 @@ func assertOperator(cur realm) {
 	}
 }
 
-// operatorWrite asserts the caller is the current operator and counts one
-// operator write against the daily cap.
-func operatorWrite(cur realm) {
+// checkOperatorWrite asserts the caller is the current operator and that
+// the daily operator write cap has room. It does not count; each entry point
+// calls countOperatorWrite only after all its checks pass.
+func checkOperatorWrite(cur realm) {
 	assertOperator(cur)
-	d := utcDay()
-	if d != opDay {
+	if operatorWritesToday() >= maxDailyWrite {
+		panic("shingle: daily operator write cap reached")
+	}
+}
+
+// countOperatorWrite counts one operator write for today.
+func countOperatorWrite() {
+	if d := utcDay(); d != opDay {
 		opDay = d
 		opCount = 0
-	}
-	if opCount >= maxDailyWrite {
-		panic("shingle: daily operator write cap reached")
 	}
 	opCount++
 }
@@ -190,9 +194,10 @@ func operatorWritesToday() int {
 
 // RequestDraft records an A2A "draft_card" task for realmPath and returns
 // its id. If an open task for the same path exists, its id is returned.
-// At most 10 new requests per UTC day; every call is an operator write.
+// At most 5 new requests per UTC day; every call is an operator write.
+// Counters move only after every check has passed.
 func RequestDraft(cur realm, realmPath string) uint64 {
-	operatorWrite(cur)
+	checkOperatorWrite(cur)
 	validatePath(realmPath)
 	if e := getEntry(realmPath); e != nil && e.Status == statusApproved {
 		panic("shingle: already approved")
@@ -200,34 +205,36 @@ func RequestDraft(cur realm, realmPath string) uint64 {
 	if v := openBy.Get(realmPath); v != nil {
 		id := v.(uint64)
 		if t, ok := tasks.Get(id); ok && !tasks.IsTerminal(t.State) {
+			countOperatorWrite()
 			return id
 		}
 	}
-	d := utcDay()
-	if d != reqDay {
+	if requestsToday() >= maxDailyReqs {
+		panic("shingle: daily request cap reached")
+	}
+	id := tasks.Submit(operator, draftSkill, realmPath, runtime.ChainHeight())
+	openBy.Set(realmPath, id)
+	if d := utcDay(); d != reqDay {
 		reqDay = d
 		reqCount = 0
 	}
-	if reqCount >= maxDailyReqs {
-		panic("shingle: daily request cap reached")
-	}
 	reqCount++
-	id := tasks.Submit(operator, draftSkill, realmPath, runtime.ChainHeight())
-	openBy.Set(realmPath, id)
+	countOperatorWrite()
 	return id
 }
 
 // ClaimTask moves task id from SUBMITTED to WORKING. Operator only.
 func ClaimTask(cur realm, id uint64) {
-	operatorWrite(cur)
+	checkOperatorWrite(cur)
 	tasks.Transition(id, shingle.Working, "", "", runtime.ChainHeight())
+	countOperatorWrite()
 }
 
 // CompleteDraft stores the drafted card for the task's realm path as a
 // community draft and completes the task. Operator only; the task must be
 // WORKING.
 func CompleteDraft(cur realm, id uint64, name, description, spec string) {
-	operatorWrite(cur)
+	checkOperatorWrite(cur)
 	t := mustTask(id)
 	if t.Skill != draftSkill {
 		panic("shingle: task is not a draft_card task")
@@ -247,25 +254,28 @@ func CompleteDraft(cur realm, id uint64, name, description, spec string) {
 		Name: name, Description: description, SkillsSpec: spec,
 		Status: statusDraft, TaskID: id, UpdatedHeight: h,
 	}, true)
+	countOperatorWrite()
 }
 
 // FailTask moves task id from WORKING to FAILED with a reason. Operator only.
 func FailTask(cur realm, id uint64, reason string) {
-	operatorWrite(cur)
+	checkOperatorWrite(cur)
 	checkReason(reason)
 	finish(id, shingle.Failed, "", reason)
+	countOperatorWrite()
 }
 
 // RejectTask moves task id from SUBMITTED or WORKING to REJECTED with a
 // reason. Operator only.
 func RejectTask(cur realm, id uint64, reason string) {
-	operatorWrite(cur)
+	checkOperatorWrite(cur)
 	checkReason(reason)
 	t := mustTask(id)
 	if t.State != shingle.Submitted && t.State != shingle.Working {
 		panic("shingle: only a SUBMITTED or WORKING task can be rejected")
 	}
 	finish(id, shingle.Rejected, "", reason)
+	countOperatorWrite()
 }
 
 func checkReason(reason string) {
@@ -288,8 +298,9 @@ func finish(id uint64, to shingle.State, result, reason string) {
 // whichever operator submitted them, so the owner check alone would lock a
 // rotated-in operator out of older tasks and leave a rotated-out one in).
 func CancelTask(cur realm, id uint64) {
-	operatorWrite(cur)
+	checkOperatorWrite(cur)
 	finish(id, shingle.Canceled, "", "canceled by operator")
+	countOperatorWrite()
 }
 
 // Approve marks the community draft for realmPath as approved. Only the g1
@@ -312,8 +323,10 @@ func Approve(cur realm, realmPath string) {
 
 // Replace publishes the path owner's own card for realmPath, stored as
 // approved. Only the g1 address in the realm path; works with or without a
-// prior draft. A repeat Replace by the same owner within 100 blocks updates
-// the card but keeps its place in "Recent signs".
+// prior draft. A repeat Replace by the same owner within 100 blocks of the
+// card's last bump updates the card but keeps its place in "Recent signs"
+// and its UpdatedHeight, so the cooldown runs from the last bump rather
+// than sliding with every repeat.
 func Replace(cur realm, realmPath, name, description, spec string) {
 	validatePath(realmPath)
 	caller := assertPathOwner(cur, realmPath)
@@ -328,6 +341,9 @@ func Replace(cur realm, realmPath, name, description, spec string) {
 	h := runtime.ChainHeight()
 	repeat := old != nil && old.Status == statusApproved && old.ApprovedBy == caller &&
 		h-old.UpdatedHeight < rebumpBlocks
+	if repeat {
+		h = old.UpdatedHeight
+	}
 	putEntry(realmPath, &Entry{
 		Name: name, Description: description, SkillsSpec: spec,
 		Status: statusApproved, ApprovedBy: caller,
