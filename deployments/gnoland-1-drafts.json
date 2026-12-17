@@ -1,0 +1,237 @@
+{
+  "network": "gnoland-1",
+  "registry": "gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0",
+  "gateway": "https://shingle-tavern.fly.dev",
+  "requestedVia": "A2A SendMessage (skill draft_card) on https://shingle-tavern.fly.dev/a2a/gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0, one at a time, each polled with GetTask to a terminal state",
+  "date": "2026-12-17",
+  "operator": "g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9",
+  "gnotSpentMethod": "operator balance (bank/balances) before the request and after the terminal state; nothing else signs with this key",
+  "balanceUgnot": {
+    "start": 35886770,
+    "end": 31104406,
+    "spent": 4782364
+  },
+  "dailyCap": "registry allows 5 RequestDraft per UTC day; 5 used on 2026-12-17 (2 of them failed, see notes), so sys/users and boards2/v0 wait for the next UTC day",
+  "drafts": [
+    {
+      "task": 1,
+      "realm": "gno.land/r/gnoland/wugnot",
+      "state": "TASK_STATE_FAILED",
+      "reason": "worker stopped mid-draft; retry did not finish",
+      "cause": "CompleteDraft simulation ran out of gas at the signer's 10M simulation limit (needed ~30M); fixed in d236998/1324083",
+      "createdHeight": 2340874,
+      "updatedHeight": 2341000,
+      "tx": {
+        "RequestDraft": "4eX4s3tM7kIER9NQxJTBy5VHSa8AAxH5PKg+oYfpV40=",
+        "ClaimTask": "IugtfYqXNqn0UnvZpQg30TYKf828JKlx3STgeIqDjsw=",
+        "FailTask": "IXbP29RbKYf1djhijhegNCE6hOs9Rj46WvTySJ5LAec="
+      },
+      "model": "nearai gemini-2.5-flash-lite",
+      "modelCalls": [
+        {
+          "inTokens": 1853,
+          "outTokens": 906,
+          "costUsd": 0.0005477
+        },
+        {
+          "inTokens": 1847,
+          "outTokens": 867,
+          "costUsd": 0.0005315
+        }
+      ],
+      "costUsd": 0.0010792,
+      "gnotSpentUgnot": 372742
+    },
+    {
+      "task": 2,
+      "realm": "gno.land/r/gnoland/wugnot",
+      "state": "TASK_STATE_COMPLETED",
+      "createdHeight": 2341062,
+      "updatedHeight": 2341071,
+      "tx": {
+        "RequestDraft": "P9K8pShc7W29rS6LOdSr3hxkOpsGP2jkGnkjAVA8aAk=",
+        "ClaimTask": "0Wh1XQJF77N9h7K47AXSHRfPw4Wq/AbhooMcGyUm6CY=",
+        "CompleteDraft": "CVp3jLSp7CgECGek79W9aeeNgerH//2m0h1EmeUxzRs="
+      },
+      "completeDraft": {
+        "height": 2341071,
+        "gasUsed": 30042358,
+        "feeUgnot": 78112,
+        "depositUgnot": 475000,
+        "specBytes": 974
+      },
+      "model": "nearai gemini-2.5-flash-lite",
+      "modelCalls": [
+        {
+          "inTokens": 1859,
+          "outTokens": 887,
+          "costUsd": 0.0005407
+        }
+      ],
+      "costUsd": 0.0005407,
+      "gnotSpentUgnot": 1041902,
+      "card": {
+        "trust": "DRAFT",
+        "name": "Wugnot Token",
+        "skills": 9,
+        "allSkillsMapToRealFunctions": true,
+        "functions": [
+          "Allowance",
+          "Approve",
+          "BalanceOf",
+          "Deposit",
+          "Render",
+          "TotalSupply",
+          "Transfer",
+          "TransferFrom",
+          "Withdraw"
+        ]
+      }
+    },
+    {
+      "task": 3,
+      "realm": "gno.land/r/gnoland/blog",
+      "state": "TASK_STATE_COMPLETED",
+      "createdHeight": 2341077,
+      "updatedHeight": 2341086,
+      "tx": {
+        "RequestDraft": "KPJ7LRHuCXt0F4W+kx7z6FWK9RAG0O+PYx3tDbDFSgY=",
+        "ClaimTask": "B0RrEj/8o1KOn0QNrPCb/ucLtGOR3eZEiFh74uG1rG0=",
+        "CompleteDraft": "ebYQQo20a/4W7lpWb5slMr9kG7LzNQfusrTOzSwimEs="
+      },
+      "completeDraft": {
+        "height": 2341086,
+        "gasUsed": 27448860,
+        "feeUgnot": 71368,
+        "depositUgnot": 737300,
+        "specBytes": 801
+      },
+      "model": "nearai gemini-2.5-flash-lite",
+      "modelCalls": [
+        {
+          "inTokens": 2374,
+          "outTokens": 656,
+          "costUsd": 0.0004998
+        }
+      ],
+      "costUsd": 0.0004998,
+      "gnotSpentUgnot": 1300560,
+      "card": {
+        "trust": "DRAFT",
+        "name": "Gnoland Blog",
+        "skills": 5,
+        "allSkillsMapToRealFunctions": true,
+        "functions": [
+          "AddComment",
+          "NewPostProposalRequest",
+          "PostExists",
+          "Render",
+          "RenderLastPostsWidget"
+        ]
+      }
+    },
+    {
+      "task": 4,
+      "realm": "gno.land/r/gov/dao",
+      "state": "TASK_STATE_FAILED",
+      "reason": "worker stopped mid-draft; retry did not finish",
+      "cause": "CompleteDraft simulation ran out of gas at the 50M simulation limit (spec ~2.9 KB needs ~70M); fixed in 1324083 (150M)",
+      "createdHeight": 2341091,
+      "updatedHeight": 2341217,
+      "tx": {
+        "RequestDraft": "RUYjd76vGTAAawjFksplx0mw3rTB6V+IMtOzY8xXGLE=",
+        "ClaimTask": "PZRKlE1/n1deaUU3jy/yLNskpGlF53O5WxTa9vfCYP8=",
+        "FailTask": "DiOd7xaHQjh7+BOXcWMLnaB64Qgd7hoL4k7Bn2BX/sg="
+      },
+      "model": "nearai gemini-2.5-flash-lite",
+      "modelCalls": [
+        {
+          "inTokens": 7690,
+          "outTokens": 2154,
+          "costUsd": 0.0016306
+        },
+        {
+          "inTokens": 7696,
+          "outTokens": 1998,
+          "costUsd": 0.0015688
+        }
+      ],
+      "costUsd": 0.0031994,
+      "gnotSpentUgnot": 415750
+    },
+    {
+      "task": 5,
+      "realm": "gno.land/r/gov/dao",
+      "state": "TASK_STATE_COMPLETED",
+      "createdHeight": 2341270,
+      "updatedHeight": 2341279,
+      "tx": {
+        "RequestDraft": "uaDGWykbFyW+yXRZ4Hviv9plsywgEhBlbwsz4oZ5b3M=",
+        "ClaimTask": "mNH4MTAq8XCFpy7uhme5mKHVNwwgTo4saeX5q/5uJ/U=",
+        "CompleteDraft": "i6mKMOU12BqZQ0FeYElhjbsvDZlZPNf+LDf+tG3rZBk="
+      },
+      "completeDraft": {
+        "height": 2341279,
+        "gasUsed": 74385575,
+        "feeUgnot": 193404,
+        "depositUgnot": 965000,
+        "specBytes": 3203
+      },
+      "model": "nearai gemini-2.5-flash-lite",
+      "modelCalls": [
+        {
+          "inTokens": 7690,
+          "outTokens": 2209,
+          "costUsd": 0.0016526
+        }
+      ],
+      "costUsd": 0.0016526,
+      "gnotSpentUgnot": 1651410,
+      "card": {
+        "trust": "DRAFT",
+        "name": "DAO Governance",
+        "skills": 21,
+        "allSkillsMapToRealFunctions": true,
+        "functions": [
+          "AllowedDAOs",
+          "ExecuteOrRejectProposal",
+          "ExecuteProposal",
+          "InAllowedDAOs",
+          "MustVoteOnProposal",
+          "MustVoteOnProposalSimple",
+          "Render",
+          "UpdateImpl",
+          "VoteOnProposal",
+          "GetProposal",
+          "MustGetProposal",
+          "CreateProposal",
+          "MustCreateProposal",
+          "NewProposalRequest",
+          "NewProposalRequestWithFilter",
+          "NewProposals",
+          "NewSafeExecutor",
+          "NewSimpleExecutor",
+          "NewUpdateRequest",
+          "NewVoteRequest",
+          "NewVoteRequestWithMetadata"
+        ]
+      }
+    }
+  ],
+  "pending": [
+    {
+      "realm": "gno.land/r/sys/users",
+      "status": "not requested: daily request cap (5) reached; request after 00:00 UTC"
+    },
+    {
+      "realm": "gno.land/r/gnoland/boards2/v0",
+      "status": "not requested: daily request cap (5) reached; request after 00:00 UTC"
+    }
+  ],
+  "totals": {
+    "completed": 3,
+    "failed": 2,
+    "modelCostUsd": 0.0069717,
+    "gnotSpentUgnot": 4782364
+  }
+}
