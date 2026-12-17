@@ -71,7 +71,7 @@ func UnsignedCall(pkgPath, fn string, args []Arg) (Tx, error) {
 }
 
 // ShellQuote wraps s in single quotes for POSIX shells; embedded single
-// quotes become '\''. Everything inside single quotes is literal, so `;`,
+// quotes become '\”. Everything inside single quotes is literal, so `;`,
 // `$(`, backticks and spaces are inert.
 func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"

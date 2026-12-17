@@ -80,15 +80,15 @@ type upstream struct {
 func newUpstream(t *testing.T) *upstream {
 	u := &upstream{}
 	rpc := map[string][]byte{
-		"vm/qrender|" + barkeep + ":agent-card": fixture(t, "qrender_barkeep_agentcard_dev.json"),
-		"vm/qeval|" + barkeep + ".Menu()":       fixture(t, "qeval_barkeep_menu_onyx.json"),
-		"vm/qrender|" + reg + ":agent-card":     fixture(t, "qrender_registry_agentcard_onyx.json"),
-		"vm/qrender|" + wugnot + ":agent-card":  fixture(t, "qrender_wugnot_agentcard_404.json"),
-		"vm/qeval|" + wugnot + ".TotalSupply()": fixture(t, "qeval_wugnot_totalsupply.json"),
+		"vm/qrender|" + barkeep + ":agent-card":                                                  fixture(t, "qrender_barkeep_agentcard_dev.json"),
+		"vm/qeval|" + barkeep + ".Menu()":                                                        fixture(t, "qeval_barkeep_menu_onyx.json"),
+		"vm/qrender|" + reg + ":agent-card":                                                      fixture(t, "qrender_registry_agentcard_onyx.json"),
+		"vm/qrender|" + wugnot + ":agent-card":                                                   fixture(t, "qrender_wugnot_agentcard_404.json"),
+		"vm/qeval|" + wugnot + ".TotalSupply()":                                                  fixture(t, "qeval_wugnot_totalsupply.json"),
 		"vm/qeval|" + wugnot + `.BalanceOf(address("g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9"))`: rpcData(`(42 int64)`),
-		"vm/qrender|" + wugnot + ":hello world":                                                rpcData("# wugnot\nhello"),
-		"vm/qrender|" + evil + ":agent-card":                                                   rpcData(evilCard()),
-		"vm/qeval|" + evil + ".Long()":                                                         rpcData(`("` + strings.Repeat("é", 10000) + `" string)`),
+		"vm/qrender|" + wugnot + ":hello world":                                                  rpcData("# wugnot\nhello"),
+		"vm/qrender|" + evil + ":agent-card":                                                     rpcData(evilCard()),
+		"vm/qeval|" + evil + ".Long()":                                                           rpcData(`("` + strings.Repeat("é", 10000) + `" string)`),
 	}
 	notFound := fixture(t, "qrender_pkg_not_found_mainnet.json")
 	help := fixture(t, "help_wugnot.json")

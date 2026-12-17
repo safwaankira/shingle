@@ -38,12 +38,12 @@ func TestBuildToolsCap(t *testing.T) {
 
 func TestBuildToolsSkips(t *testing.T) {
 	fns := []map[string]any{
-		{"skill": "about_card", "function": "About", "kind": "read"},        // reserved name
-		{"skill": "ok", "function": "Ok", "kind": "read"},                   // kept
-		{"skill": "OK", "function": "Ok2", "kind": "read"},                  // duplicate after lowercasing
-		{"skill": "lower", "function": "lower", "kind": "read"},             // unexported
-		{"skill": "weird", "function": "Weird", "kind": "admin"},            // bad kind
-		{"skill": "!!!", "function": "Bang", "kind": "read"},                // empty name
+		{"skill": "about_card", "function": "About", "kind": "read"}, // reserved name
+		{"skill": "ok", "function": "Ok", "kind": "read"},            // kept
+		{"skill": "OK", "function": "Ok2", "kind": "read"},           // duplicate after lowercasing
+		{"skill": "lower", "function": "lower", "kind": "read"},      // unexported
+		{"skill": "weird", "function": "Weird", "kind": "admin"},     // bad kind
+		{"skill": "!!!", "function": "Bang", "kind": "read"},         // empty name
 		{"skill": "dup_param", "function": "Dup", "kind": "write", "params": []any{map[string]any{"name": "a", "type": "string"}, map[string]any{"name": "a", "type": "string"}}},
 		{"skill": strings.Repeat("x", 100), "function": "Long", "kind": "read"}, // name capped at 64
 	}
