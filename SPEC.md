@@ -120,6 +120,8 @@ Flows:
 - 2026-12-16 — R1 round 2 — trust 8/10, no high issues; 3 low leftovers + partials → tasks/R1-fix2.md; draft requests cap lowered to 5/day (≈7.7 KB deposit each).
 - 2026-12-16 — T05 round 1 — score 8.5 — stdlib-only gateway, 37 tests (+race), 18 recorded fixtures; mainnet wugnot → UNVERIFIED 9 skills; local VERIFIED/DRAFT/APPROVED all resolve. Notes: registry route is `card/<path after gno.land/r/>`; first mainnet RPC call after start can take ~6 s → warm-up on boot + Fly min 1 machine in T09.
 - 2026-12-16 — R1-fix2 + T04 — testnet onyx-1 live: p/shingle/v0 (2.43 GNOT deposit), r/shingle/v0 (7.48), barkeep/v0 (2.59); demo order + manual draft task for wugnot (deployments/onyx-1.json). Mainnet budget ≈ 12.5 GNOT code + ~0.8/draft.
+- 2026-12-17 — Mainnet: Fly app name shingle-tavern reserved; p/shingle/v0 live; r/shingle/v0 submitted, waiting for gpao (~1 h each); barkeep next. Mainnet wallet started at 48.9 GNOT.
+- 2026-12-17 — T06 round 1 — score 9.0 — MCP endpoint per realm (go-sdk v1.9.1), no signing/broadcast code at all, live `claude -p` on onyx-1 read Barkeep's menu and returned an unsigned Order tx + gnokey command + gnoweb link.
 
 ## Open questions for the user
 - Mainnet GNOT: ~20 GNOT to g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9.
