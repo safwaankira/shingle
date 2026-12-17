@@ -117,3 +117,19 @@ func TestEmptyURLInterfaceDefaults(t *testing.T) {
 		t.Fatalf("interfaces: %s", js)
 	}
 }
+
+// T09 pre-step 4: Warm caches every path that resolves and skips the rest.
+func TestWarmCaches(t *testing.T) {
+	f := newFake(t)
+	f.mainnetWugnot()
+	f.rpc["vm/qrender|"+barkeep+":agent-card"] = "qrender_barkeep_agentcard_dev.json"
+	r := f.resolver()
+	n := r.Warm(context.Background(), []string{"gno.land/r/gnoland/wugnot", barkeep, "not a path"})
+	if n != 2 || r.CacheLen() != 2 {
+		t.Fatalf("warmed %d, cached %d; want 2 and 2", n, r.CacheLen())
+	}
+	before := f.hits
+	if _, err := r.Resolve(context.Background(), barkeep); err != nil || f.hits != before {
+		t.Fatalf("warm card not served from cache: err %v, hits %d -> %d", err, before, f.hits)
+	}
+}

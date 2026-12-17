@@ -424,18 +424,34 @@ func UserFunctions(help chain.HelpDoc) (fns []chain.HelpFunc, adminOnly bool) {
 
 // helpFunc is the compact function view given to the model.
 type helpFunc struct {
-	Name     string            `json:"name"`
-	Crossing bool              `json:"crossing"`
-	Params   []chain.HelpParam `json:"params"`
-	Results  []chain.HelpParam `json:"results,omitempty"`
-	Doc      string            `json:"doc,omitempty"`
-	Tags     []string          `json:"tags,omitempty"`
+	Name     string       `json:"name"`
+	Crossing bool         `json:"crossing"`
+	Params   []modelParam `json:"params"`
+	Results  []modelParam `json:"results,omitempty"`
+	Doc      string       `json:"doc,omitempty"`
+	Tags     []string     `json:"tags,omitempty"`
+}
+
+// modelParam is a param as the model sees it: name and type only. The
+// $help&json "doc" field is dropped, or the model copies it into its reply's
+// params and the strict decoder refuses the draft (seen on r/gov/dao).
+type modelParam struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+func modelParams(ps []chain.HelpParam) []modelParam {
+	out := make([]modelParam, len(ps))
+	for i, p := range ps {
+		out[i] = modelParam{Name: p.Name, Type: p.Type}
+	}
+	return out
 }
 
 func (w *Worker) userMessage(ctx context.Context, realm string, funcs []chain.HelpFunc, adminOnly bool) (string, error) {
 	fns := make([]helpFunc, 0, len(funcs))
 	for _, f := range funcs {
-		hf := helpFunc{Name: f.Name, Crossing: f.Crossing, Params: f.Params, Results: f.Results, Doc: f.Doc}
+		hf := helpFunc{Name: f.Name, Crossing: f.Crossing, Params: modelParams(f.Params), Results: modelParams(f.Results), Doc: f.Doc}
 		if adminOnly {
 			hf.Tags = []string{"admin"}
 		}
@@ -658,7 +674,7 @@ func checkText(errs *[]string, field, s string, maxBytes, maxRunes int) {
 	}
 	low := strings.ToLower(s)
 	if strings.Contains(low, "http") || strings.Contains(low, "www.") || strings.Contains(low, "://") ||
-		strings.Contains(low, "javascript:") || strings.Contains(low, "data:") || bareDomain.MatchString(low) {
+		strings.Contains(low, "javascript:") || strings.Contains(low, "data:") || hasBareDomain(low) {
 		add("%s contains a URL or domain", field)
 	}
 	if strings.ContainsAny(s, "[]<>") {
@@ -672,6 +688,30 @@ func checkText(errs *[]string, field, s string, maxBytes, maxRunes int) {
 }
 
 var bareDomain = regexp.MustCompile(`\b[a-z0-9-]+\.(com|io|xyz|land|dev|app|net|org)\b`)
+
+// hasBareDomain reports a bare domain in lowercased s. The exact token
+// "gno.land" (the chain's name) is allowed: not joined to another label or a
+// path (sub.gno.land, gno.land/r/x, gno.land.io all still count); a sentence
+// full stop after it is fine.
+func hasBareDomain(low string) bool {
+	joined := func(c byte) bool {
+		return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '/' || c == '_'
+	}
+	for _, m := range bareDomain.FindAllStringIndex(low, -1) {
+		if low[m[0]:m[1]] != "gno.land" {
+			return true
+		}
+		if m[0] > 0 && (joined(low[m[0]-1]) || low[m[0]-1] == '.') {
+			return true
+		}
+		if e := m[1]; e < len(low) {
+			if joined(low[e]) || low[e] == '.' && e+1 < len(low) && (joined(low[e+1]) || low[e+1] == '.') {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // isBidiOrFormat: LRM/RLM, embeddings/overrides, isolates, ALM, BOM.
 func isBidiOrFormat(r rune) bool {

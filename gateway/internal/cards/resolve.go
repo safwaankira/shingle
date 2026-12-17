@@ -186,6 +186,30 @@ func (r *Resolver) Resolve(ctx context.Context, realmPath string) (Card, error) 
 	return cl.card, cl.err
 }
 
+// Warm resolves each path once, in order, so their cards are cached before
+// the first visitor asks. Failures are logged and skipped. It returns how
+// many paths resolved.
+func (r *Resolver) Warm(ctx context.Context, paths []string) int {
+	n := 0
+	for _, p := range paths {
+		if ctx.Err() != nil {
+			break
+		}
+		c, err := r.Resolve(ctx, p)
+		if err != nil {
+			if r.Log != nil {
+				r.Log.Warn("warm: resolve failed", "realm", p, "err", err)
+			}
+			continue
+		}
+		n++
+		if r.Log != nil {
+			r.Log.Info("warm: card cached", "realm", p, "trust", c.Trust)
+		}
+	}
+	return n
+}
+
 // Forget drops path from the cache (e.g. after its card changed).
 func (r *Resolver) Forget(p string) {
 	r.mu.Lock()

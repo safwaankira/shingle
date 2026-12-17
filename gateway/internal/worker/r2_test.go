@@ -188,7 +188,7 @@ func TestConcurrentReservation(t *testing.T) {
 func TestCheckTextRefusals(t *testing.T) {
 	for _, s := range []string{
 		"left\u200Eright", "a\u200Fb", "a\u202Ab", "a\u202Eb", "a\u2066b", "a\u2069b", "a\u061Cb", "a\uFEFFb",
-		"run javascript:alert(1)", "see data:text/html,x", "ftp://files", "visit evil.com now", "go to x.xyz", "gno.land rocks",
+		"run javascript:alert(1)", "see data:text/html,x", "ftp://files", "visit evil.com now", "go to x.xyz", "sub.gno.land rocks",
 		"try my-site.app", "docs.dev",
 	} {
 		var errs []string

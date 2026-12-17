@@ -128,15 +128,39 @@ func main() {
 					worker.NearAI(nearKey), worker.DeepSeek(deepseekKey),
 				}},
 			}
-			if op, err := c.QEval(context.Background(), c.Registry, "Operator()"); err != nil || !strings.Contains(op, sg.Address()) {
-				log.Warn("operator key is not the registry's operator; worker not started", "registryOperator", op, "err", err)
-			} else {
+			// The operator check runs in the background with cold-start
+			// retries, so the HTTP server is up (and healthy) meanwhile.
+			workerDone = make(chan struct{})
+			go func() {
+				defer close(workerDone)
+				var op string
+				err := chain.RetryColdStart(ctx, func(ctx context.Context) error {
+					var err error
+					op, err = c.QEval(ctx, c.Registry, "Operator()")
+					return err
+				})
+				if err != nil || !strings.Contains(op, sg.Address()) {
+					log.Warn("operator key is not the registry's operator; worker not started", "registryOperator", op, "err", err)
+					return
+				}
 				log.Info("worker started", "interval", worker.Interval.String())
-				workerDone = make(chan struct{})
-				go func() { w.Run(ctx); close(workerDone) }()
-			}
+				w.Run(ctx)
+			}()
 		}
 	}
+
+	// Boot warm-up: the first RPC call (with cold-start retries), then the
+	// demo realms' cards, in the background.
+	go func() {
+		if err := chain.RetryColdStart(ctx, func(ctx context.Context) error {
+			_, err := c.Status(ctx)
+			return err
+		}); err != nil {
+			log.Warn("first rpc call failed after retries", "err", err)
+		}
+		n := res.Warm(ctx, demoRealms(c.Registry))
+		log.Info("card cache warmed", "realms", n)
+	}()
 
 	webFS, err := fs.Sub(webFiles, "web")
 	if err != nil {
@@ -187,6 +211,20 @@ func main() {
 	<-httpDone
 	flush(log, capsStore)
 	log.Info("stopped")
+}
+
+// demoRealms are the realms the install page and the demo use: their cards
+// are cached on boot.
+func demoRealms(registry string) []string {
+	return []string{
+		"gno.land/r/gnoland/wugnot",
+		"gno.land/r/gnoland/blog",
+		"gno.land/r/gov/dao",
+		"gno.land/r/sys/users",
+		"gno.land/r/gnoland/boards2/v0",
+		strings.TrimSuffix(registry, "/v0") + "/barkeep/v0",
+		registry,
+	}
 }
 
 // shutdownTimeout bounds the graceful stop (Fly kill_timeout is 120 s).
