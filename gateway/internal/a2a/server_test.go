@@ -27,6 +27,9 @@ const (
 	reg    = "gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0"
 	wugnot = "gno.land/r/gnoland/wugnot"
 	blog   = "gno.land/r/gnoland/blog"
+	// R2 finding 2 fixtures.
+	adminOnly = "gno.land/r/demo/adminonly"
+	ghost     = "gno.land/r/nope/nothing"
 )
 
 func fixture(t *testing.T, name string) []byte {
@@ -72,16 +75,29 @@ func newUpstream(t *testing.T) *upstream {
 		"vm/qeval|" + reg + ".ListTasksJSON(0, 2)": qstr("[" + taskJSON(8, "TASK_STATE_COMPLETED", "") + "," + taskJSON(7, "TASK_STATE_FAILED", "bad") + "]"),
 		"vm/qeval|" + reg + ".Stats()":             qstr(`{"drafts":1,"approved":0,"tasks":{"TASK_STATE_COMPLETED":5,"TASK_STATE_FAILED":3}}`),
 	}
+	for _, p := range []string{reg, wugnot, blog, adminOnly} {
+		rpc["vm/qpkgmeta_json|"+p] = rpcData(`{"path":"` + p + `","status":"live","creator":"g1x"}`)
+	}
+	rpc["vm/qpkgmeta_json|"+ghost] = rpcData(`{"path":"` + ghost + `","status":"absent"}`)
+	rpc["vm/qeval|"+reg+".ListTasksJSON(0, 50)"] = qstr("[" + strings.Replace(taskJSON(9, "TASK_STATE_WORKING", ""), blog, wugnot, 1) + "," + taskJSON(8, "TASK_STATE_COMPLETED", "") + "]")
 	for i, s := range allStates {
 		rpc["vm/qeval|"+reg+".TaskJSON("+strconv.Itoa(100+i)+")"] = qstr(taskJSON(100+i, s, "why "+s))
 	}
 	notFound := fixture(t, "qrender_pkg_not_found_mainnet.json")
 	help := fixture(t, "help_wugnot.json")
+	helpBlog := fixture(t, "help_blog.json")
 	missing := fixture(t, "help_missing.json")
 	u.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
-			if r.URL.Path == "/r/gnoland/wugnot$help&json" {
+			switch r.URL.Path {
+			case "/r/gnoland/wugnot$help&json":
 				w.Write(help)
+				return
+			case "/r/gnoland/blog$help&json":
+				w.Write(helpBlog)
+				return
+			case strings.TrimPrefix(adminOnly, "gno.land") + "$help&json":
+				w.Write([]byte(`{"pkg_path":"` + adminOnly + `","functions":[{"name":"SetOwner","crossing":true,"params":[{"name":"a","type":"address"}]},{"name":"AdminReset","crossing":true,"params":[]}]}`))
 				return
 			}
 			w.WriteHeader(404)

@@ -295,33 +295,37 @@ func TestCacheLRUCap(t *testing.T) {
 	f := newFake(t)
 	r := f.resolver()
 	for i := 0; i < cacheMax+20; i++ {
-		r.store(fmt.Sprintf("gno.land/r/a/p%d", i), Card{Trust: Unverified})
+		r.store(fmt.Sprintf("gno.land/r/a/p%d", i), Card{Trust: Unverified}, false)
 	}
 	if r.CacheLen() != cacheMax {
 		t.Fatalf("len %d", r.CacheLen())
 	}
-	if _, ok := r.cached("gno.land/r/a/p0"); ok {
+	if _, _, ok := r.cached("gno.land/r/a/p0"); ok {
 		t.Fatal("oldest not evicted")
 	}
 	// touch p20, add one more: p21 is evicted, p20 kept.
-	if _, ok := r.cached("gno.land/r/a/p20"); !ok {
+	if _, _, ok := r.cached("gno.land/r/a/p20"); !ok {
 		t.Fatal("p20 missing")
 	}
-	r.store("gno.land/r/a/new", Card{Trust: Unverified})
-	if _, ok := r.cached("gno.land/r/a/p20"); !ok {
+	r.store("gno.land/r/a/new", Card{Trust: Unverified}, false)
+	if _, _, ok := r.cached("gno.land/r/a/p20"); !ok {
 		t.Fatal("recently used entry evicted")
 	}
-	if _, ok := r.cached("gno.land/r/a/p21"); ok {
+	if _, _, ok := r.cached("gno.land/r/a/p21"); ok {
 		t.Fatal("least recently used entry kept")
 	}
 }
 
+// Upstream failures are never cached (not-found is, for 30 s: R2 finding 4).
 func TestErrorsNotCached(t *testing.T) {
-	f := newFake(t)
-	r := f.resolver()
-	r.Resolve(context.Background(), "gno.land/r/nobody/nothere")
+	c := &chain.Client{RPC: "http://127.0.0.1:1", Gnoweb: "http://127.0.0.1:1", Registry: reg, HTTP: http.DefaultClient}
+	r := New(c)
+	r.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	if _, err := r.Resolve(context.Background(), "gno.land/r/nobody/nothere"); err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("err %v", err)
+	}
 	if r.CacheLen() != 0 {
-		t.Fatal("error cached")
+		t.Fatal("upstream error cached")
 	}
 }
 

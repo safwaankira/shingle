@@ -7,13 +7,21 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/safwaankira/shingle/gateway/internal/cards"
 	"github.com/safwaankira/shingle/gateway/internal/chain"
+	"github.com/safwaankira/shingle/gateway/internal/ratelimit"
 )
 
 const wellKnown = "/.well-known/agent-card.json"
+
+// GET limits (R2 finding 4).
+const (
+	GetPerMin  = 120             // GET requests per minute per client key
+	healthzTTL = 5 * time.Second // /healthz answers from cache this long
+)
 
 // Server holds the gateway's dependencies.
 type Server struct {
@@ -22,10 +30,33 @@ type Server struct {
 	Log      *slog.Logger
 	MCP      http.Handler // serves /mcp/{realm...}; nil = not mounted
 	A2A      http.Handler // serves /a2a/{realm...}; nil = not mounted
+	// TrustFlyClientIP keys the GET limiter on Fly-Client-IP (on Fly only).
+	TrustFlyClientIP bool
+	Now              func() time.Time // nil = time.Now
+
+	once   sync.Once
+	getLim *ratelimit.Limiter
+	hmu    sync.Mutex
+	health healthCache
+}
+
+type healthCache struct {
+	at      time.Time
+	status  int
+	body    any
+	present bool
+}
+
+func (s *Server) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
 }
 
 // Handler returns the routed, logged handler.
 func (s *Server) Handler() http.Handler {
+	s.once.Do(func() { s.getLim = &ratelimit.Limiter{PerMin: GetPerMin, Now: s.now} })
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /card/{realm...}", s.getCard)
 	mux.HandleFunc("GET /r/{rest...}", s.getWellKnownUnder)
@@ -40,7 +71,22 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not found")
 	})
-	return s.logged(mux)
+	return s.logged(s.limitGET(mux))
+}
+
+// limitGET rate-limits GET and HEAD requests outside /mcp/ and /a2a/ (those
+// have their own limiters).
+func (s *Server) limitGET(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+			!strings.HasPrefix(r.URL.Path, "/mcp/") && !strings.HasPrefix(r.URL.Path, "/a2a/") &&
+			!s.getLim.Allow(ratelimit.ClientKey(r, s.TrustFlyClientIP)) {
+			w.Header().Set("Retry-After", "30")
+			writeErr(w, http.StatusTooManyRequests, "rate limit: 120 requests per minute")
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) getCard(w http.ResponseWriter, r *http.Request) {
@@ -108,15 +154,22 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request, realm string) (
 	return cards.Card{}, false
 }
 
+// healthz checks the chain at most once per healthzTTL.
 func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 	cors(w)
-	network, err := s.Chain.Status(r.Context())
-	if err != nil {
-		s.Log.Warn("healthz failed", "err", err)
-		writeErr(w, http.StatusBadGateway, "chain unreachable")
-		return
+	s.hmu.Lock()
+	defer s.hmu.Unlock()
+	now := s.now()
+	if !s.health.present || now.Sub(s.health.at) >= healthzTTL || now.Before(s.health.at) {
+		network, err := s.Chain.Status(r.Context())
+		if err != nil {
+			s.Log.Warn("healthz failed", "err", err)
+			s.health = healthCache{at: now, status: http.StatusBadGateway, body: map[string]string{"error": "chain unreachable"}, present: true}
+		} else {
+			s.health = healthCache{at: now, status: http.StatusOK, body: map[string]any{"ok": true, "chainId": network}, present: true}
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "chainId": network})
+	writeJSON(w, s.health.status, s.health.body)
 }
 
 func cors(w http.ResponseWriter) {

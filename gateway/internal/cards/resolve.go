@@ -38,6 +38,7 @@ const (
 	maxCardBytes  = 64 << 10
 	ttlShort      = 60 * time.Second
 	ttlUnverified = 10 * time.Minute
+	ttlNotFound   = 30 * time.Second
 	cacheMax      = 500
 )
 
@@ -66,15 +67,24 @@ type Resolver struct {
 	Now       func() time.Time
 	Log       *slog.Logger
 
-	mu    sync.Mutex
-	lru   *list.List // front = most recent; values are *entry
-	items map[string]*list.Element
+	mu       sync.Mutex
+	lru      *list.List // front = most recent; values are *entry
+	items    map[string]*list.Element
+	inflight map[string]*call
+}
+
+// call is one in-flight resolution shared by concurrent callers.
+type call struct {
+	done chan struct{}
+	card Card
+	err  error
 }
 
 type entry struct {
-	path    string
-	card    Card
-	expires time.Time
+	path     string
+	card     Card
+	notFound bool
+	expires  time.Time
 }
 
 // New returns a Resolver for c.
@@ -128,15 +138,55 @@ func (r *Resolver) Resolve(ctx context.Context, realmPath string) (Card, error) 
 	if !ValidPath(realmPath) {
 		return Card{}, ErrInvalidPath
 	}
-	if c, ok := r.cached(realmPath); ok {
+	if c, nf, ok := r.cached(realmPath); ok {
+		if nf {
+			return Card{}, ErrNotFound
+		}
 		return c, nil
 	}
-	c, err := r.resolve(ctx, realmPath)
-	if err != nil {
-		return Card{}, err
+	// Singleflight: concurrent misses for one path share one lookup.
+	r.mu.Lock()
+	if r.inflight == nil {
+		r.inflight = map[string]*call{}
 	}
-	r.store(realmPath, c)
-	return c, nil
+	if cl, ok := r.inflight[realmPath]; ok {
+		r.mu.Unlock()
+		select {
+		case <-cl.done:
+			return cl.card, cl.err
+		case <-ctx.Done():
+			return Card{}, ctx.Err()
+		}
+	}
+	cl := &call{done: make(chan struct{})}
+	r.inflight[realmPath] = cl
+	r.mu.Unlock()
+
+	// The shared lookup is not tied to the first caller's cancellation.
+	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	cl.card, cl.err = r.resolve(lctx, realmPath)
+	cancel()
+	switch {
+	case cl.err == nil:
+		r.store(realmPath, cl.card, false)
+	case errors.Is(cl.err, ErrNotFound):
+		r.store(realmPath, Card{}, true)
+	}
+	r.mu.Lock()
+	delete(r.inflight, realmPath)
+	r.mu.Unlock()
+	close(cl.done)
+	return cl.card, cl.err
+}
+
+// Forget drops path from the cache (e.g. after its card changed).
+func (r *Resolver) Forget(p string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if el, ok := r.items[p]; ok {
+		r.lru.Remove(el)
+		delete(r.items, p)
+	}
 }
 
 func (r *Resolver) resolve(ctx context.Context, realmPath string) (Card, error) {
@@ -258,29 +308,32 @@ func ValidCardJSON(s string) bool {
 	return strings.TrimSpace(name) != ""
 }
 
-func (r *Resolver) cached(p string) (Card, bool) {
+func (r *Resolver) cached(p string) (Card, bool, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.items == nil {
-		return Card{}, false
+		return Card{}, false, false
 	}
 	el, ok := r.items[p]
 	if !ok {
-		return Card{}, false
+		return Card{}, false, false
 	}
 	e := el.Value.(*entry)
 	if !r.Now().Before(e.expires) {
 		r.lru.Remove(el)
 		delete(r.items, p)
-		return Card{}, false
+		return Card{}, false, false
 	}
 	r.lru.MoveToFront(el)
-	return e.card, true
+	return e.card, e.notFound, true
 }
 
-func (r *Resolver) store(p string, c Card) {
+func (r *Resolver) store(p string, c Card, notFound bool) {
 	ttl := ttlShort
-	if c.Trust == Unverified {
+	switch {
+	case notFound:
+		ttl = ttlNotFound
+	case c.Trust == Unverified:
 		ttl = ttlUnverified
 	}
 	r.mu.Lock()
@@ -290,11 +343,11 @@ func (r *Resolver) store(p string, c Card) {
 		r.lru = list.New()
 	}
 	if el, ok := r.items[p]; ok {
-		el.Value = &entry{path: p, card: c, expires: r.Now().Add(ttl)}
+		el.Value = &entry{path: p, card: c, notFound: notFound, expires: r.Now().Add(ttl)}
 		r.lru.MoveToFront(el)
 		return
 	}
-	r.items[p] = r.lru.PushFront(&entry{path: p, card: c, expires: r.Now().Add(ttl)})
+	r.items[p] = r.lru.PushFront(&entry{path: p, card: c, notFound: notFound, expires: r.Now().Add(ttl)})
 	for r.lru.Len() > cacheMax {
 		old := r.lru.Back()
 		r.lru.Remove(old)

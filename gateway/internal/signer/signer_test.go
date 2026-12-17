@@ -33,17 +33,25 @@ const (
 // fakeRPC answers the queries the signer makes and records every
 // broadcast tx after checking its signature.
 type fakeRPC struct {
-	t          *testing.T
-	mu         sync.Mutex
-	calls      int
-	broadcasts []vmmsg.MsgCall
-	fees       []std.Fee
-	gasUsed    int64
-	deposit    int64
-	simFail    bool
-	simRaw     []byte // whole recorded RPC response for .app/simulate
-	returnData string
-	seq        uint64
+	t           *testing.T
+	mu          sync.Mutex
+	calls       int
+	broadcasts  []vmmsg.MsgCall
+	fees        []std.Fee
+	gasUsed     int64
+	deposit     int64
+	simFail     bool
+	simRaw      []byte // whole recorded RPC response for .app/simulate
+	returnData  string
+	seq         uint64
+	sims        []simTx
+	checkFail   bool
+	deliverFail bool
+}
+
+type simTx struct {
+	Msg vmmsg.MsgCall
+	Fee std.Fee
 }
 
 func (f *fakeRPC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -68,7 +76,8 @@ func (f *fakeRPC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case req.Method == "abci_query" && req.Params.Path == "auth/gasprice":
 		writeQuery(w, []byte(`{"gas":"1000","price":"1ugnot"}`), nil)
 	case req.Method == "abci_query" && req.Params.Path == ".app/simulate":
-		f.checkTx(req.Params.Data)
+		stx := f.checkTx(req.Params.Data)
+		f.sims = append(f.sims, simTx{stx.Msgs[0].(vmmsg.MsgCall), stx.Fee})
 		if f.simRaw != nil {
 			_, _ = w.Write(f.simRaw)
 			return
@@ -84,12 +93,21 @@ func (f *fakeRPC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeQuery(w, nil, amino.MustMarshal(dtx))
 	case req.Method == "broadcast_tx_commit":
 		tx := f.checkTx(req.Params.Tx)
+		if f.checkFail {
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"check_tx":{"ResponseBase":{"Error":{"@type":"/std.InsufficientFundsError"},"Log":"insufficient funds"}},"deliver_tx":{},"hash":"","height":"0"}}`)
+			return
+		}
 		f.broadcasts = append(f.broadcasts, tx.Msgs[0].(vmmsg.MsgCall))
 		f.fees = append(f.fees, tx.Fee)
 		f.seq++
 		data := base64.StdEncoding.EncodeToString([]byte(f.returnData))
 		ev := `{"@type":"/tm.StorageDepositEvent","bytes_delta":"100","fee_delta":"` + itoa(uint64(f.deposit)) + `ugnot","pkg_path":"` + registry + `"}`
-		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"check_tx":{"ResponseBase":{"Error":null}},"deliver_tx":{"ResponseBase":{"Error":null,"Data":"`+data+`","Events":[`+ev+`]},"GasUsed":"`+itoa(uint64(f.gasUsed))+`"},"hash":"SEFTSA==","height":"77"}}`)
+		derr := "null"
+		if f.deliverFail {
+			derr = `{"@type":"/vm.VMError"}`
+			ev = ""
+		}
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"check_tx":{"ResponseBase":{"Error":null}},"deliver_tx":{"ResponseBase":{"Error":`+derr+`,"Data":"`+data+`","Events":[`+ev+`]},"GasUsed":"`+itoa(uint64(f.gasUsed))+`"},"hash":"SEFTSA==","height":"77"}}`)
 	default:
 		f.t.Errorf("unexpected rpc %s %s", req.Method, req.Params.Path)
 		w.WriteHeader(500)
@@ -128,10 +146,22 @@ func itoa(n uint64) string {
 }
 
 type fakeBudget struct {
-	refuse  bool
-	spent   int64
-	drafts  int
-	reserve []int64
+	refuse    bool
+	spent     int64
+	drafts    int
+	txs       int
+	remaining int64 // 0 = 10 GNOT
+	reserve   []int64
+}
+
+func (b *fakeBudget) CheckOperatorTx(draft bool) (int64, error) {
+	if b.refuse {
+		return 0, errors.New("cap reached")
+	}
+	if b.remaining == 0 {
+		return 10_000_000 - b.spent, nil
+	}
+	return b.remaining - b.spent, nil
 }
 
 func (b *fakeBudget) SpendOperatorTx(draft bool, ugnot int64) error {
@@ -140,11 +170,21 @@ func (b *fakeBudget) SpendOperatorTx(draft bool, ugnot int64) error {
 	}
 	b.reserve = append(b.reserve, ugnot)
 	b.spent += ugnot
+	b.txs++
 	if draft {
 		b.drafts++
 	}
 	return nil
 }
+
+func (b *fakeBudget) ReleaseOperatorTx(draft bool, ugnot int64) {
+	b.spent -= ugnot
+	b.txs--
+	if draft {
+		b.drafts--
+	}
+}
+
 func (b *fakeBudget) RefundUgnot(n int64) { b.spent -= n }
 
 func newTest(t *testing.T) (*Signer, *fakeRPC, *fakeBudget) {

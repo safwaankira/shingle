@@ -101,6 +101,22 @@ func (c *Client) QEval(ctx context.Context, pkgPath, expr string) (string, error
 	return c.abciQuery(ctx, "vm/qeval", pkgPath+"."+expr)
 }
 
+// PkgStatus returns a package's status from vm/qpkgmeta_json: "live",
+// "inert" (submitted, waiting for approval), "absent", ...
+func (c *Client) PkgStatus(ctx context.Context, pkgPath string) (string, error) {
+	out, err := c.abciQuery(ctx, "vm/qpkgmeta_json", pkgPath)
+	if err != nil {
+		return "", err
+	}
+	var m struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal([]byte(out), &m); err != nil {
+		return "", fmt.Errorf("rpc: bad pkgmeta json: %w", err)
+	}
+	return m.Status, nil
+}
+
 // HelpJSON fetches <Gnoweb>/<pkgPath without gno.land>$help&json.
 func (c *Client) HelpJSON(ctx context.Context, pkgPath string) (HelpDoc, error) {
 	u := strings.TrimRight(c.Gnoweb, "/") + strings.TrimPrefix(pkgPath, "gno.land") + "$help&json"

@@ -98,6 +98,41 @@ func (c *Caps) save() error {
 	return nil
 }
 
+// CheckOperatorTx checks the tx, draft and GNOT caps for one more operator
+// tx without recording anything, and returns the ugnot left today. It runs
+// before any tx is built or signed.
+func (c *Caps) CheckOperatorTx(draft bool) (int64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.roll()
+	left := UgnotPerDay - c.st.Ugnot
+	switch {
+	case c.st.OperatorTxs+1 > OperatorTxPerDay:
+		return 0, fmt.Errorf("%w: %d operator txs per UTC day", ErrCap, OperatorTxPerDay)
+	case draft && c.st.Drafts+1 > DraftsPerDay:
+		return 0, fmt.Errorf("%w: %d draft requests per UTC day", ErrCap, DraftsPerDay)
+	case left <= 0:
+		return 0, fmt.Errorf("%w: %d ugnot per UTC day", ErrCap, UgnotPerDay)
+	}
+	return left, nil
+}
+
+// ReleaseOperatorTx undoes one SpendOperatorTx for a tx that was never sent
+// (same UTC day only; never below zero).
+func (c *Caps) ReleaseOperatorTx(draft bool, ugnot int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.st.Day != c.day() {
+		return
+	}
+	c.st.OperatorTxs = max(0, c.st.OperatorTxs-1)
+	if draft {
+		c.st.Drafts = max(0, c.st.Drafts-1)
+	}
+	c.st.Ugnot = max(0, c.st.Ugnot-max(0, ugnot))
+	_ = c.save()
+}
+
 // SpendOperatorTx checks and records one operator tx that may spend up to
 // ugnot (fee + max deposit). draft marks a RequestDraft call. Nothing is
 // recorded when a cap would be exceeded, or when the state can't be saved.
@@ -196,6 +231,16 @@ func (c *Caps) AllowDraftIP(ip string) error {
 	}
 	c.ips[ip] = append(keep, now)
 	return nil
+}
+
+// ReleaseDraftIP gives back the newest per-IP slot taken by AllowDraftIP,
+// for a draft request that sent no tx.
+func (c *Caps) ReleaseDraftIP(ip string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ts := c.ips[ip]; len(ts) > 0 {
+		c.ips[ip] = ts[:len(ts)-1]
+	}
 }
 
 // Snapshot returns the current counters (daily ones rolled to today).

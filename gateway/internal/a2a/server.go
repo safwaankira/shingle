@@ -27,7 +27,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -40,17 +39,17 @@ import (
 	"github.com/safwaankira/shingle/gateway/internal/cards"
 	"github.com/safwaankira/shingle/gateway/internal/chain"
 	"github.com/safwaankira/shingle/gateway/internal/mcp"
+	"github.com/safwaankira/shingle/gateway/internal/ratelimit"
 	"github.com/safwaankira/shingle/gateway/internal/signer"
 	"github.com/safwaankira/shingle/gateway/internal/worker"
 )
 
 // Limits (same request limits as the MCP endpoint).
 const (
-	MaxBody     = 64 << 10
-	RatePerMin  = 60
-	maxLimiters = 10000
-	maxLocal    = 1000
-	listMax     = 50
+	MaxBody    = 64 << 10
+	RatePerMin = 60
+	maxLocal   = 1000
+	listMax    = 50
 )
 
 // JSON-RPC and A2A error codes (A2A v1.0 spec §8.2 / a2a.proto).
@@ -93,6 +92,7 @@ type TxSender interface {
 // DraftLimiter is the per-IP draft limit (caps.Caps).
 type DraftLimiter interface {
 	AllowDraftIP(ip string) error
+	ReleaseDraftIP(ip string)
 }
 
 // Handler serves /a2a/{realm...}.
@@ -109,7 +109,7 @@ type Handler struct {
 	Now              func() time.Time
 
 	once    sync.Once
-	limiter *limiter
+	limiter *ratelimit.Limiter
 	mu      sync.Mutex
 	local   map[string]Task
 	order   []string
@@ -179,7 +179,7 @@ func (h *Handler) init() {
 		if h.PublicURL == "" {
 			h.PublicURL = cards.DefaultPublicURL
 		}
-		h.limiter = &limiter{buckets: map[string]*bucket{}, now: h.Now}
+		h.limiter = &ratelimit.Limiter{PerMin: RatePerMin, Now: func() time.Time { return h.Now() }}
 		h.local = map[string]Task{}
 	})
 }
@@ -197,7 +197,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if !h.limiter.allow(h.clientIP(r)) {
+	if !h.limiter.Allow(h.clientIP(r)) {
 		w.Header().Set("Retry-After", "60")
 		writeHTTP(w, http.StatusTooManyRequests, map[string]string{"error": "rate limit: 60 A2A requests per minute"})
 		return
@@ -416,16 +416,30 @@ func (h *Handler) draft(ctx context.Context, r *http.Request, ctxID string, args
 	if err := json.Unmarshal(args, &a); err != nil || !cards.ValidPath(a.RealmPath) {
 		return nil, &rpcError{CodeInvalidParams, `args.realmPath must be a realm path such as "gno.land/r/gnoland/blog"`}
 	}
-	if err := h.Drafts.AllowDraftIP(h.clientIP(r)); err != nil {
+	// Gates: nothing below spends a slot, a cap or a tx.
+	if open, ok, rerr := h.draftGate(ctx, a.RealmPath); rerr != nil {
+		return nil, rerr
+	} else if ok {
+		if ctxID != "" {
+			open.ContextID = ctxID
+		}
+		open.Metadata["existing"] = true
+		return map[string]any{"task": open}, nil
+	}
+	ip := h.clientIP(r)
+	if err := h.Drafts.AllowDraftIP(ip); err != nil {
 		return nil, &rpcError{CodeServer, err.Error()}
 	}
 	res, err := h.Signer.Call(ctx, draftFunction, a.RealmPath)
 	if err != nil {
 		h.Log.Warn("draft request failed", "realm", a.RealmPath, "err", err)
-		if errors.Is(err, caps.ErrCap) {
-			return nil, &rpcError{CodeServer, err.Error()}
+		if errors.Is(err, signer.ErrNotSent) {
+			h.Drafts.ReleaseDraftIP(ip)
 		}
-		return nil, &rpcError{CodeInternal, "draft request refused: " + clip(strings.TrimPrefix(err.Error(), "signer: "), 200)}
+		if errors.Is(err, caps.ErrCap) {
+			return nil, &rpcError{CodeServer, capMessage(err)}
+		}
+		return nil, &rpcError{CodeInternal, "draft request refused by the chain or the gateway; try again later"}
 	}
 	id, err := signer.ParseUint64(res.Data)
 	if err != nil {
@@ -439,6 +453,61 @@ func (h *Handler) draft(ctx context.Context, r *http.Request, ctxID string, args
 	}
 	t.Metadata["txHash"] = res.Hash
 	return map[string]any{"task": t}, nil
+}
+
+// draftGate refuses a draft for a realm that is not live on chain, has no
+// callable non-admin function, or already has a VERIFIED or APPROVED card.
+// If an open draft_card task exists for the path it is returned (ok = true).
+func (h *Handler) draftGate(ctx context.Context, path string) (Task, bool, *rpcError) {
+	status, err := h.Chain.PkgStatus(ctx, path)
+	if err != nil && !chain.IsChainError(err) {
+		h.Log.Warn("draft gate: pkgmeta failed", "realm", path, "err", err)
+		return Task{}, false, &rpcError{CodeInternal, "chain query failed"}
+	}
+	if status != "live" {
+		return Task{}, false, &rpcError{CodeInvalidParams, "no live realm at " + path + " on " + h.Chain.ChainID}
+	}
+	help, err := h.Chain.HelpJSON(ctx, path)
+	if err != nil {
+		if errors.Is(err, chain.ErrNotFound) {
+			return Task{}, false, &rpcError{CodeInvalidParams, "no live realm at " + path + " on " + h.Chain.ChainID}
+		}
+		h.Log.Warn("draft gate: help failed", "realm", path, "err", err)
+		return Task{}, false, &rpcError{CodeInternal, "chain query failed"}
+	}
+	if fns, adminOnly := worker.UserFunctions(help); len(fns) == 0 || adminOnly {
+		return Task{}, false, &rpcError{CodeInvalidParams, "realm has no callable non-admin function to describe"}
+	}
+	card, err := h.Resolver.Resolve(ctx, path)
+	switch {
+	case errors.Is(err, cards.ErrNotFound):
+		return Task{}, false, &rpcError{CodeInvalidParams, "no live realm at " + path + " on " + h.Chain.ChainID}
+	case err != nil:
+		h.Log.Warn("draft gate: resolve failed", "realm", path, "err", err)
+		return Task{}, false, &rpcError{CodeInternal, "chain query failed"}
+	case card.Trust == cards.Verified || card.Trust == cards.Approved:
+		return Task{}, false, &rpcError{CodeInvalidParams, "realm already has a " + card.Trust + " card; no draft needed"}
+	}
+	ts, err := worker.ListTasks(ctx, h.Chain, h.Registry, 0, listMax)
+	if err != nil {
+		h.Log.Warn("draft gate: list tasks failed", "err", err)
+		return Task{}, false, &rpcError{CodeInternal, "chain query failed"}
+	}
+	for _, ct := range ts {
+		if ct.Skill == worker.DraftCardSkill && ct.Input == path && !terminal[ct.State] {
+			return h.toA2A(ctx, ct), true, nil
+		}
+	}
+	return Task{}, false, nil
+}
+
+// capMessage keeps only the cap's own text (no upstream detail).
+func capMessage(err error) string {
+	msg := err.Error()
+	if i := strings.Index(msg, caps.ErrCap.Error()); i >= 0 {
+		msg = msg[i:]
+	}
+	return clip(msg, 200)
 }
 
 // ---- GetTask / CancelTask / ListTasks ----
@@ -524,7 +593,7 @@ func (h *Handler) listTasks(ctx context.Context, realm string, raw json.RawMessa
 	}
 	out := make([]Task, 0, len(ts))
 	for _, ct := range ts {
-		t := h.toA2A(ct)
+		t := h.toA2A(ctx, ct)
 		if p.Status == "" || t.Status.State == p.Status {
 			out = append(out, t)
 		}
@@ -586,11 +655,11 @@ func (h *Handler) chainTask(ctx context.Context, id uint64) (Task, bool, error) 
 	if err := json.Unmarshal([]byte(s), &ct); err != nil {
 		return Task{}, false, err
 	}
-	return h.toA2A(ct), true, nil
+	return h.toA2A(ctx, ct), true, nil
 }
 
 // toA2A maps an on-chain task 1:1 (state strings are already TASK_STATE_*).
-func (h *Handler) toA2A(ct worker.Task) Task {
+func (h *Handler) toA2A(ctx context.Context, ct worker.Task) Task {
 	id := strconv.FormatUint(ct.ID, 10)
 	state := ct.State
 	if !knownStates[state] {
@@ -705,54 +774,5 @@ func writeHTTP(w http.ResponseWriter, status int, v any) {
 }
 
 func (h *Handler) clientIP(r *http.Request) string {
-	if h.TrustFlyClientIP {
-		if ip := strings.TrimSpace(r.Header.Get("Fly-Client-IP")); ip != "" {
-			return ip
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
-}
-
-// limiter: in-memory token bucket per IP, RatePerMin per minute.
-type limiter struct {
-	mu      sync.Mutex
-	buckets map[string]*bucket
-	now     func() time.Time
-}
-
-type bucket struct {
-	tokens float64
-	last   time.Time
-}
-
-func (l *limiter) allow(ip string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := l.now()
-	b, ok := l.buckets[ip]
-	if !ok {
-		if len(l.buckets) >= maxLimiters {
-			for k, v := range l.buckets {
-				if now.Sub(v.last) >= time.Minute {
-					delete(l.buckets, k)
-				}
-			}
-		}
-		b = &bucket{tokens: RatePerMin, last: now}
-		l.buckets[ip] = b
-	}
-	b.tokens += now.Sub(b.last).Minutes() * RatePerMin
-	if b.tokens > RatePerMin {
-		b.tokens = RatePerMin
-	}
-	b.last = now
-	if b.tokens < 1 {
-		return false
-	}
-	b.tokens--
-	return true
+	return ratelimit.ClientKey(r, h.TrustFlyClientIP)
 }

@@ -45,11 +45,22 @@ var Allowed = map[string]bool{
 	"RejectTask":    true,
 }
 
+// ErrNotSent is wrapped by every error returned before the tx reached a
+// block (caps, simulation, CheckTx, RPC failures before broadcast): nothing
+// was spent. A failure after broadcast does not wrap it.
+var ErrNotSent = errors.New("signer: tx not sent")
+
+type notSentError struct{ err error }
+
+func (e notSentError) Error() string   { return e.err.Error() }
+func (e notSentError) Unwrap() []error { return []error{ErrNotSent, e.err} }
+
 // ErrNotAllowed is returned for any pkg path or function outside the list.
 var ErrNotAllowed = errors.New("signer: call not allowed")
 
 const (
-	simulateGas   = 50_000_000 // gas wanted for the simulation pass only
+	simulateGas   = 10_000_000 // gas wanted for the simulation pass only
+	simMaxDeposit = 3_000_000  // simulation max deposit never above 3 GNOT
 	gasMarginNum  = 13         // gas wanted = simulated gas used × 1.3
 	gasMarginDen  = 10
 	feeMultiplier = 2     // fee = live gas price × 2
@@ -58,9 +69,15 @@ const (
 	maxBody       = 4 << 20
 )
 
-// Budget is the cap check run before every broadcast (caps.Caps).
+// Budget is the cap check run before anything is built or signed, and again
+// before the broadcast (caps.Caps).
 type Budget interface {
+	// CheckOperatorTx checks every cap without recording anything and
+	// returns the GNOT (ugnot) left in today's budget.
+	CheckOperatorTx(draft bool) (remainingUgnot int64, err error)
 	SpendOperatorTx(draft bool, ugnot int64) error
+	// ReleaseOperatorTx undoes a reservation for a tx that was never sent.
+	ReleaseOperatorTx(draft bool, ugnot int64)
 	RefundUgnot(n int64)
 }
 
@@ -120,37 +137,57 @@ func (s *Signer) Call(ctx context.Context, fn string, args ...string) (Result, e
 }
 
 func (s *Signer) call(ctx context.Context, pkgPath, fn string, args []string) (Result, error) {
+	res, sent, err := s.callInner(ctx, pkgPath, fn, args)
+	if err != nil && !sent {
+		err = notSentError{err}
+	}
+	return res, err
+}
+
+// callInner reports sent = true once the tx may have reached a block.
+func (s *Signer) callInner(ctx context.Context, pkgPath, fn string, args []string) (_ Result, sent bool, _ error) {
 	if pkgPath == "" || pkgPath != s.Registry {
-		return Result{}, fmt.Errorf("%w: pkg path %q", ErrNotAllowed, pkgPath)
+		return Result{}, false, fmt.Errorf("%w: pkg path %q", ErrNotAllowed, pkgPath)
 	}
 	if !Allowed[fn] {
-		return Result{}, fmt.Errorf("%w: func %q", ErrNotAllowed, fn)
+		return Result{}, false, fmt.Errorf("%w: func %q", ErrNotAllowed, fn)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// Every cap is checked before anything is built or signed.
+	draft := fn == "RequestDraft"
+	remaining, err := s.Budget.CheckOperatorTx(draft)
+	if err != nil {
+		return Result{}, false, err
+	}
+	if remaining <= 0 {
+		return Result{}, false, errors.New("signer: no GNOT left in today's budget")
+	}
+	simDeposit := min(remaining, simMaxDeposit)
+
 	accNum, seq, err := s.account(ctx)
 	if err != nil {
-		return Result{}, err
+		return Result{}, false, err
 	}
 	gp, err := s.gasPrice(ctx)
 	if err != nil {
-		return Result{}, err
+		return Result{}, false, err
 	}
 	msg := vmmsg.MsgCall{Caller: s.addr, PkgPath: pkgPath, Func: fn, Args: args,
-		MaxDeposit: std.Coins{std.NewCoin("ugnot", 100_000_000)}}
+		MaxDeposit: std.Coins{std.NewCoin("ugnot", simDeposit)}}
 
 	// Pass 1: simulate to learn gas used and storage deposit.
 	simTx, err := s.sign(msg, simulateGas, fee(simulateGas, gp, 1), accNum, seq)
 	if err != nil {
-		return Result{}, err
+		return Result{}, false, err
 	}
 	dtx, err := s.simulate(ctx, simTx)
 	if err != nil {
-		return Result{}, err
+		return Result{}, false, err
 	}
 	if dtx.Error != nil {
-		return Result{}, fmt.Errorf("signer: %s simulation failed: %s", fn, firstTrace(dtx.Log))
+		return Result{}, false, fmt.Errorf("signer: %s simulation failed: %s", fn, firstTrace(dtx.Log))
 	}
 	gasWanted := dtx.GasUsed * gasMarginNum / gasMarginDen
 	if gasWanted < 100_000 {
@@ -162,18 +199,23 @@ func (s *Signer) call(ctx context.Context, pkgPath, fn string, args []string) (R
 	f := fee(gasWanted, gp, feeMultiplier)
 	worst := f + maxDeposit
 
-	// Caps, then pass 2: sign for real and broadcast.
-	if err := s.Budget.SpendOperatorTx(fn == "RequestDraft", worst); err != nil {
-		return Result{}, err
+	// Caps again (records the reservation), then pass 2: sign and broadcast.
+	if err := s.Budget.SpendOperatorTx(draft, worst); err != nil {
+		return Result{}, false, err
 	}
 	tx, err := s.sign(msg, gasWanted, f, accNum, seq)
 	if err != nil {
-		return Result{}, err
+		return Result{}, false, err
 	}
 	res, err := s.broadcast(ctx, tx)
 	if err != nil {
 		// Unknown outcome: keep the full reservation counted.
-		return Result{}, err
+		return Result{}, true, err
+	}
+	if res.notSent {
+		// Rejected at CheckTx: never included, nothing spent.
+		s.Budget.ReleaseOperatorTx(draft, worst)
+		return Result{}, false, res.err
 	}
 	res.Fee = f
 	if res.Deposit > maxDeposit {
@@ -181,9 +223,9 @@ func (s *Signer) call(ctx context.Context, pkgPath, fn string, args []string) (R
 	}
 	s.Budget.RefundUgnot(worst - f - res.Deposit)
 	if res.err != nil {
-		return res.Result, res.err
+		return res.Result, true, res.err
 	}
-	return res.Result, nil
+	return res.Result, true, nil
 }
 
 func fee(gasWanted int64, gp std.GasPrice, mult int64) int64 {
@@ -402,7 +444,8 @@ type txResponse struct {
 
 type broadcastResult struct {
 	Result
-	err error // the tx was included but failed (fee spent)
+	err     error // the tx failed (fee spent unless notSent)
+	notSent bool  // rejected at CheckTx: never included
 }
 
 func (s *Signer) broadcast(ctx context.Context, tx []byte) (broadcastResult, error) {
@@ -423,6 +466,7 @@ func (s *Signer) broadcast(ctx context.Context, tx []byte) (broadcastResult, err
 	if isErr(r.CheckTx.ResponseBase.Error) {
 		// Rejected before inclusion: nothing spent.
 		br.err = fmt.Errorf("signer: check tx failed: %s", firstTrace(r.CheckTx.ResponseBase.Log))
+		br.notSent = true
 		return br, nil
 	}
 	br.Hash = r.Hash

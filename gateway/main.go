@@ -115,7 +115,8 @@ func main() {
 		}
 	}
 
-	srv := &httpapi.Server{Chain: c, Resolver: res, Log: log, MCP: mcpH, A2A: a2aH}
+	srv := &httpapi.Server{Chain: c, Resolver: res, Log: log, MCP: mcpH, A2A: a2aH,
+		TrustFlyClientIP: os.Getenv("FLY_APP_NAME") != ""}
 
 	addr := ":" + env("PORT", "8080")
 	hs := &http.Server{

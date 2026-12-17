@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -20,13 +19,13 @@ import (
 
 	"github.com/safwaankira/shingle/gateway/internal/cards"
 	"github.com/safwaankira/shingle/gateway/internal/chain"
+	"github.com/safwaankira/shingle/gateway/internal/ratelimit"
 )
 
 // Request limits.
 const (
-	MaxBody     = 64 << 10
-	RatePerMin  = 60
-	maxLimiters = 10000
+	MaxBody    = 64 << 10
+	RatePerMin = 60
 )
 
 // Handler serves /mcp/{realm...}.
@@ -42,7 +41,7 @@ type Handler struct {
 
 	once    sync.Once
 	sdkH    *sdk.StreamableHTTPHandler
-	limiter *limiter
+	limiter *ratelimit.Limiter
 }
 
 type ctxKey struct{}
@@ -61,7 +60,7 @@ func (h *Handler) init() {
 		if h.Log == nil {
 			h.Log = slog.Default()
 		}
-		h.limiter = &limiter{buckets: map[string]*bucket{}, now: h.Now}
+		h.limiter = &ratelimit.Limiter{PerMin: RatePerMin, Now: func() time.Time { return h.Now() }}
 		h.sdkH = sdk.NewStreamableHTTPHandler(h.server, &sdk.StreamableHTTPOptions{
 			Stateless:           true,
 			JSONResponse:        true,
@@ -75,7 +74,7 @@ func (h *Handler) init() {
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.init()
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if !h.limiter.allow(h.clientIP(r)) {
+	if !h.limiter.Allow(h.clientIP(r)) {
 		w.Header().Set("Retry-After", "60")
 		writeErr(w, http.StatusTooManyRequests, "rate limit: 60 MCP requests per minute")
 		return
@@ -138,16 +137,7 @@ func (h *Handler) publicURL() string {
 }
 
 func (h *Handler) clientIP(r *http.Request) string {
-	if h.TrustFlyClientIP {
-		if ip := strings.TrimSpace(r.Header.Get("Fly-Client-IP")); ip != "" {
-			return ip
-		}
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+	return ratelimit.ClientKey(r, h.TrustFlyClientIP)
 }
 
 func cardVersion(js []byte) string {
@@ -179,50 +169,4 @@ func writeErr(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
-}
-
-// limiter is an in-memory token bucket per client IP: RatePerMin tokens,
-// refilled continuously.
-type limiter struct {
-	mu      sync.Mutex
-	buckets map[string]*bucket
-	now     func() time.Time
-}
-
-type bucket struct {
-	tokens float64
-	last   time.Time
-}
-
-func (l *limiter) allow(ip string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := l.now()
-	b, ok := l.buckets[ip]
-	if !ok {
-		if len(l.buckets) >= maxLimiters {
-			l.sweep(now)
-		}
-		b = &bucket{tokens: RatePerMin, last: now}
-		l.buckets[ip] = b
-	}
-	b.tokens += now.Sub(b.last).Minutes() * RatePerMin
-	if b.tokens > RatePerMin {
-		b.tokens = RatePerMin
-	}
-	b.last = now
-	if b.tokens < 1 {
-		return false
-	}
-	b.tokens--
-	return true
-}
-
-// sweep drops buckets that have refilled completely (idle ≥ 1 minute).
-func (l *limiter) sweep(now time.Time) {
-	for ip, b := range l.buckets {
-		if now.Sub(b.last) >= time.Minute {
-			delete(l.buckets, ip)
-		}
-	}
 }
