@@ -1,0 +1,247 @@
+package signer
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/gnolang/gno/tm2/pkg/amino"
+	abci "github.com/gnolang/gno/tm2/pkg/bft/abci/types"
+	"github.com/gnolang/gno/tm2/pkg/std"
+
+	"github.com/safwaankira/shingle/gateway/internal/signer/tmevent"
+	"github.com/safwaankira/shingle/gateway/internal/signer/vmmsg"
+)
+
+// test1 of gnodev (public test mnemonic).
+const (
+	testMnemonic = "source bonus chronic canvas draft south burst lottery vacant surface solve popular case indicate oppose farm nothing bullet exhibit title speed wink action roast"
+	testAddr     = "g1jg8mtutu9khhfwc4nxmuhcpftf0pajdhfvsqf5"
+	registry     = "gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0"
+	chainID      = "onyx-1"
+)
+
+// fakeRPC answers the queries the signer makes and records every
+// broadcast tx after checking its signature.
+type fakeRPC struct {
+	t          *testing.T
+	mu         sync.Mutex
+	calls      int
+	broadcasts []vmmsg.MsgCall
+	fees       []std.Fee
+	gasUsed    int64
+	deposit    int64
+	simFail    bool
+	returnData string
+	seq        uint64
+}
+
+func (f *fakeRPC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	b, _ := io.ReadAll(r.Body)
+	var req struct {
+		Method string `json:"method"`
+		Params struct {
+			Path string `json:"path"`
+			Data string `json:"data"`
+			Tx   string `json:"tx"`
+		} `json:"params"`
+	}
+	_ = json.Unmarshal(b, &req)
+	w.Header().Set("Content-Type", "application/json")
+	switch {
+	case req.Method == "abci_query" && strings.HasPrefix(req.Params.Path, "auth/accounts/"):
+		acct := `{"BaseAccount":{"address":"` + testAddr + `","coins":"100000000ugnot","account_number":"42","sequence":"` + itoa(f.seq) + `"}}`
+		writeQuery(w, []byte(acct), nil)
+	case req.Method == "abci_query" && req.Params.Path == "auth/gasprice":
+		writeQuery(w, []byte(`{"gas":"1000","price":"1ugnot"}`), nil)
+	case req.Method == "abci_query" && req.Params.Path == ".app/simulate":
+		f.checkTx(req.Params.Data)
+		var dtx abci.ResponseDeliverTx
+		dtx.GasUsed = f.gasUsed
+		if f.simFail {
+			dtx.Error = abci.StringError("boom")
+			dtx.Log = "Msg Traces:\n    0  x.go:1 - shingle: daily request cap reached\n"
+		} else {
+			dtx.Events = []abci.Event{tmevent.StorageDepositEvent{BytesDelta: 100, FeeDelta: std.NewCoin("ugnot", f.deposit), PkgPath: registry}}
+		}
+		writeQuery(w, nil, amino.MustMarshal(dtx))
+	case req.Method == "broadcast_tx_commit":
+		tx := f.checkTx(req.Params.Tx)
+		f.broadcasts = append(f.broadcasts, tx.Msgs[0].(vmmsg.MsgCall))
+		f.fees = append(f.fees, tx.Fee)
+		f.seq++
+		data := base64.StdEncoding.EncodeToString([]byte(f.returnData))
+		ev := `{"@type":"/tm.StorageDepositEvent","bytes_delta":"100","fee_delta":"` + itoa(uint64(f.deposit)) + `ugnot","pkg_path":"` + registry + `"}`
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"check_tx":{"ResponseBase":{"Error":null}},"deliver_tx":{"ResponseBase":{"Error":null,"Data":"`+data+`","Events":[`+ev+`]},"GasUsed":"`+itoa(uint64(f.gasUsed))+`"},"hash":"SEFTSA==","height":"77"}}`)
+	default:
+		f.t.Errorf("unexpected rpc %s %s", req.Method, req.Params.Path)
+		w.WriteHeader(500)
+	}
+}
+
+func (f *fakeRPC) checkTx(b64 string) std.Tx {
+	bz, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		f.t.Fatalf("tx base64: %v", err)
+	}
+	var tx std.Tx
+	if err := amino.Unmarshal(bz, &tx); err != nil {
+		f.t.Fatalf("tx decode: %v", err)
+	}
+	sb, err := tx.GetSignBytes(chainID, 42, f.seq)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	sig := tx.Signatures[0]
+	if sig.PubKey.Address().String() != testAddr || !sig.PubKey.VerifyBytes(sb, sig.Signature) {
+		f.t.Fatalf("bad signature")
+	}
+	return tx
+}
+
+func writeQuery(w http.ResponseWriter, data, value []byte) {
+	out := map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"response": map[string]any{
+		"ResponseBase": map[string]any{"Error": nil, "Data": data}, "Value": value}}}
+	_ = json.NewEncoder(w).Encode(out)
+}
+
+func itoa(n uint64) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}
+
+type fakeBudget struct {
+	refuse  bool
+	spent   int64
+	drafts  int
+	reserve []int64
+}
+
+func (b *fakeBudget) SpendOperatorTx(draft bool, ugnot int64) error {
+	if b.refuse {
+		return errors.New("cap reached")
+	}
+	b.reserve = append(b.reserve, ugnot)
+	b.spent += ugnot
+	if draft {
+		b.drafts++
+	}
+	return nil
+}
+func (b *fakeBudget) RefundUgnot(n int64) { b.spent -= n }
+
+func newTest(t *testing.T) (*Signer, *fakeRPC, *fakeBudget) {
+	f := &fakeRPC{t: t, gasUsed: 1_000_000, deposit: 400_000, returnData: "(7 uint64)\n\n"}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	b := &fakeBudget{}
+	s, err := New(srv.URL, chainID, registry, testMnemonic, b, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, f, b
+}
+
+func TestAddressFromMnemonic(t *testing.T) {
+	s, _, _ := newTest(t)
+	if s.Address() != testAddr {
+		t.Fatalf("address %s, want %s", s.Address(), testAddr)
+	}
+}
+
+func TestBadMnemonicErrorHasNoWords(t *testing.T) {
+	_, err := New("http://x", chainID, registry, "secret words that are not a mnemonic", &fakeBudget{}, nil)
+	if err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRefusesFuncsOutsideAllowList(t *testing.T) {
+	s, f, b := newTest(t)
+	for _, fn := range []string{"CancelTask", "Approve", "Replace", "SetOperator", "Transfer", "requestdraft", ""} {
+		if _, err := s.Call(context.Background(), fn, "1"); !errors.Is(err, ErrNotAllowed) {
+			t.Errorf("%q: err = %v, want ErrNotAllowed", fn, err)
+		}
+	}
+	if f.calls != 0 || len(b.reserve) != 0 {
+		t.Fatalf("refused calls touched the RPC (%d) or the budget (%d)", f.calls, len(b.reserve))
+	}
+}
+
+func TestRefusesOtherPkgPaths(t *testing.T) {
+	s, f, _ := newTest(t)
+	for _, p := range []string{"gno.land/r/gnoland/wugnot", registry + "x", "gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/barkeep/v0", ""} {
+		if _, err := s.call(context.Background(), p, "RequestDraft", []string{"x"}); !errors.Is(err, ErrNotAllowed) {
+			t.Errorf("%q: err = %v", p, err)
+		}
+	}
+	if f.calls != 0 {
+		t.Fatalf("rpc touched")
+	}
+}
+
+func TestCallSimulatesSignsAndBroadcasts(t *testing.T) {
+	s, f, b := newTest(t)
+	res, err := s.Call(context.Background(), "RequestDraft", "gno.land/r/gnoland/blog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.broadcasts) != 1 {
+		t.Fatalf("broadcasts = %d", len(f.broadcasts))
+	}
+	m := f.broadcasts[0]
+	if m.PkgPath != registry || m.Func != "RequestDraft" || len(m.Args) != 1 || m.Args[0] != "gno.land/r/gnoland/blog" {
+		t.Fatalf("msg = %+v", m)
+	}
+	wantMaxDep := int64(400_000*13/10 + depositSlack)
+	if m.MaxDeposit.AmountOf("ugnot") != wantMaxDep {
+		t.Fatalf("max deposit %v, want %d", m.MaxDeposit, wantMaxDep)
+	}
+	fee := f.fees[0]
+	if fee.GasWanted != 1_300_000 || fee.GasFee.Amount != 2600 || fee.GasFee.Denom != "ugnot" {
+		t.Fatalf("fee = %+v (want 1.3M gas, 1300×1ugnot×2)", fee)
+	}
+	id, err := ParseUint64(res.Data)
+	if err != nil || id != 7 {
+		t.Fatalf("id %d err %v", id, err)
+	}
+	if res.Fee != 2600 || res.Deposit != 400_000 || res.Height != 77 {
+		t.Fatalf("res = %+v", res)
+	}
+	if b.drafts != 1 || b.reserve[0] != 2600+wantMaxDep || b.spent != 2600+400_000 {
+		t.Fatalf("budget = %+v", b)
+	}
+}
+
+func TestBudgetRefusalBlocksBroadcast(t *testing.T) {
+	s, f, b := newTest(t)
+	b.refuse = true
+	if _, err := s.Call(context.Background(), "ClaimTask", "1"); err == nil {
+		t.Fatal("want error")
+	}
+	if len(f.broadcasts) != 0 {
+		t.Fatal("broadcast despite cap")
+	}
+}
+
+func TestSimulationFailureBlocksBroadcast(t *testing.T) {
+	s, f, b := newTest(t)
+	f.simFail = true
+	_, err := s.Call(context.Background(), "RequestDraft", "gno.land/r/gnoland/blog")
+	if err == nil || !strings.Contains(err.Error(), "daily request cap reached") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.broadcasts) != 0 || len(b.reserve) != 0 {
+		t.Fatal("broadcast or reservation after failed simulation")
+	}
+}

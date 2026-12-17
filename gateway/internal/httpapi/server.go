@@ -21,6 +21,7 @@ type Server struct {
 	Resolver *cards.Resolver
 	Log      *slog.Logger
 	MCP      http.Handler // serves /mcp/{realm...}; nil = not mounted
+	A2A      http.Handler // serves /a2a/{realm...}; nil = not mounted
 }
 
 // Handler returns the routed, logged handler.
@@ -32,6 +33,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.healthz)
 	if s.MCP != nil {
 		mux.Handle("/mcp/{realm...}", s.MCP)
+	}
+	if s.A2A != nil {
+		mux.Handle("/a2a/{realm...}", s.A2A)
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not found")

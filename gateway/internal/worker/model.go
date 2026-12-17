@@ -1,0 +1,198 @@
+package worker
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Providers, in order. Prices are nano-USD per token (= USD per 1M tokens × 1000).
+//
+// NEAR AI Cloud: base URL from https://docs.near.ai/cloud/guides/openai-compatibility.md;
+// model and prices from GET https://cloud-api.near.ai/v1/models (and the
+// catalog https://near.ai/models), checked 2026-12-17:
+// google/gemini-2.5-flash-lite $0.10 in / $0.40 out per 1M tokens.
+//
+// DeepSeek: https://api-docs.deepseek.com/quick_start/pricing, checked
+// 2026-12-17. The page no longer lists `deepseek-chat`; the closest listed
+// model (deepseek-flash) costs, at peak, $0.30 in (cache miss) / $1.20 out per
+// 1M tokens. Those peak prices are used here.
+const (
+	NearAIBaseURL = "https://cloud-api.near.ai/v1"
+	NearAIModel   = "google/gemini-2.5-flash-lite"
+	nearAIInNano  = 100
+	nearAIOutNano = 400
+
+	DeepSeekBaseURL = "https://api.deepseek.com"
+	DeepSeekModel   = "deepseek-chat"
+	deepSeekInNano  = 300
+	deepSeekOutNano = 1200
+
+	MaxOutputTokens = 4096
+	ModelTimeout    = 60 * time.Second
+	maxModelBody    = 1 << 20
+)
+
+// Provider is one OpenAI-compatible chat endpoint.
+type Provider struct {
+	Name    string
+	BaseURL string
+	Model   string
+	Key     string
+	InNano  int64 // nano-USD per input token
+	OutNano int64 // nano-USD per output token
+}
+
+// NearAI returns the NEAR AI Cloud provider for key.
+func NearAI(key string) Provider {
+	return Provider{Name: "nearai", BaseURL: NearAIBaseURL, Model: NearAIModel, Key: key, InNano: nearAIInNano, OutNano: nearAIOutNano}
+}
+
+// DeepSeek returns the DeepSeek provider for key.
+func DeepSeek(key string) Provider {
+	return Provider{Name: "deepseek", BaseURL: DeepSeekBaseURL, Model: DeepSeekModel, Key: key, InNano: deepSeekInNano, OutNano: deepSeekOutNano}
+}
+
+// Reply is one completed call.
+type Reply struct {
+	Text      string
+	Provider  string
+	Model     string
+	InTokens  int64
+	OutTokens int64
+	CostNano  int64
+}
+
+// Spend is the model budget (caps.Caps).
+type Spend interface {
+	CheckModel(worstNano int64) error
+	AddModel(nano int64) error
+}
+
+// Model is what the worker needs from a chat model.
+type Model interface {
+	Complete(ctx context.Context, system, user string) (Reply, error)
+}
+
+// ChatClient calls providers in order until one answers.
+type ChatClient struct {
+	Providers []Provider
+	Spend     Spend
+	HTTP      *http.Client
+}
+
+// ErrNoProvider means no provider is configured.
+var ErrNoProvider = errors.New("model: no provider configured")
+
+// WorstCaseNano is the most a call can cost: the prompt (estimated at one
+// token per 3 bytes, rounded up) plus a full MaxOutputTokens reply.
+func (p Provider) WorstCaseNano(system, user string) int64 {
+	in := int64(len(system)+len(user))/3 + 1 + 16
+	return in*p.InNano + MaxOutputTokens*p.OutNano
+}
+
+// Complete asks each provider in turn. The budget is checked before every
+// call against its worst case; the real cost (from returned usage) is
+// recorded after.
+func (c *ChatClient) Complete(ctx context.Context, system, user string) (Reply, error) {
+	if len(c.Providers) == 0 {
+		return Reply{}, ErrNoProvider
+	}
+	var errs []string
+	for _, p := range c.Providers {
+		if p.Key == "" {
+			continue
+		}
+		if err := c.Spend.CheckModel(p.WorstCaseNano(system, user)); err != nil {
+			return Reply{}, err
+		}
+		r, err := c.call(ctx, p, system, user)
+		if err == nil {
+			return r, nil
+		}
+		errs = append(errs, p.Name+": "+err.Error())
+	}
+	if len(errs) == 0 {
+		return Reply{}, ErrNoProvider
+	}
+	return Reply{}, errors.New("model: all providers failed: " + strings.Join(errs, "; "))
+}
+
+func (c *ChatClient) call(ctx context.Context, p Provider, system, user string) (Reply, error) {
+	body, _ := json.Marshal(map[string]any{
+		"model": p.Model,
+		"messages": []map[string]string{
+			{"role": "system", "content": system},
+			{"role": "user", "content": user},
+		},
+		"temperature":     0,
+		"max_tokens":      MaxOutputTokens,
+		"response_format": map[string]string{"type": "json_object"},
+	})
+	ctx, cancel := context.WithTimeout(ctx, ModelTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(p.BaseURL, "/")+"/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return Reply{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+p.Key)
+	hc := c.HTTP
+	if hc == nil {
+		hc = &http.Client{}
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		// Transport errors from net/http never include headers, so the key
+		// can't leak here; keep only the class of error anyway.
+		if ctx.Err() != nil {
+			return Reply{}, errors.New("timeout")
+		}
+		return Reply{}, errors.New("request failed")
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxModelBody))
+	if err != nil {
+		return Reply{}, errors.New("read failed")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return Reply{}, fmt.Errorf("status %d", resp.StatusCode)
+	}
+	var out struct {
+		Model   string `json:"model"`
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+		Usage *struct {
+			Prompt     int64 `json:"prompt_tokens"`
+			Completion int64 `json:"completion_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(b, &out); err != nil || len(out.Choices) == 0 {
+		// The call may have been billed: count the worst case.
+		_ = c.Spend.AddModel(p.WorstCaseNano(system, user))
+		return Reply{}, errors.New("bad response")
+	}
+	r := Reply{Text: out.Choices[0].Message.Content, Provider: p.Name, Model: p.Model}
+	if out.Usage == nil {
+		r.CostNano = p.WorstCaseNano(system, user)
+	} else {
+		r.InTokens, r.OutTokens = out.Usage.Prompt, out.Usage.Completion
+		r.CostNano = r.InTokens*p.InNano + r.OutTokens*p.OutNano
+	}
+	if out.Model != "" {
+		r.Model = out.Model
+	}
+	if err := c.Spend.AddModel(r.CostNano); err != nil {
+		return r, err
+	}
+	return r, nil
+}

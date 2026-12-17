@@ -1,0 +1,205 @@
+// Package caps holds the hard spending caps for the operator key and the
+// drafting model. Every check runs before anything is signed or any model is
+// called. Counters are persisted to a JSON file so a restart does not reset
+// them; only the per-IP draft limit lives in memory.
+package caps
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+// Limits (SPEC decision 2 and 8; T07 brief).
+const (
+	DraftsPerDay     = 5             // RequestDraft calls per UTC day (mirrors the realm)
+	OperatorTxPerDay = 60            // all operator txs per UTC day
+	UgnotPerDay      = 3_000_000     // fee + storage deposit per UTC day (3 GNOT)
+	ModelNanoUSD     = 1_000_000_000 // $1.00 lifetime of the state file, in nano-USD
+	DraftsPerIPHour  = 10
+	maxIPs           = 10000
+)
+
+// ErrCap is wrapped by every refusal.
+var ErrCap = errors.New("cap reached")
+
+// State is what is persisted.
+type State struct {
+	Day         int64 `json:"day"` // UTC day (unix seconds / 86400) the daily counters belong to
+	Drafts      int   `json:"drafts"`
+	OperatorTxs int   `json:"operatorTxs"`
+	Ugnot       int64 `json:"ugnot"`
+	ModelNano   int64 `json:"modelNanoUsd"` // lifetime
+}
+
+// Caps enforces the limits. Safe for concurrent use.
+type Caps struct {
+	mu   sync.Mutex
+	path string
+	now  func() time.Time
+	st   State
+	ips  map[string][]time.Time
+}
+
+// Open loads dir/caps.json, creating dir and the file if missing. A file that
+// exists but can't be parsed is an error: refusing to start is safer than
+// starting from zero.
+func Open(dir string, now func() time.Time) (*Caps, error) {
+	if now == nil {
+		now = time.Now
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("caps: state dir: %w", err)
+	}
+	c := &Caps{path: filepath.Join(dir, "caps.json"), now: now, ips: map[string][]time.Time{}}
+	b, err := os.ReadFile(c.path)
+	switch {
+	case err == nil:
+		if err := json.Unmarshal(b, &c.st); err != nil {
+			return nil, fmt.Errorf("caps: corrupt %s: %w", c.path, err)
+		}
+	case errors.Is(err, os.ErrNotExist):
+		if err := c.save(); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, fmt.Errorf("caps: read: %w", err)
+	}
+	return c, nil
+}
+
+func (c *Caps) day() int64 { return c.now().UTC().Unix() / 86400 }
+
+// roll resets the daily counters on a new UTC day. Caller holds mu.
+func (c *Caps) roll() {
+	if d := c.day(); d != c.st.Day {
+		c.st.Day = d
+		c.st.Drafts = 0
+		c.st.OperatorTxs = 0
+		c.st.Ugnot = 0
+	}
+}
+
+func (c *Caps) save() error {
+	b, _ := json.Marshal(c.st)
+	tmp := c.path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return fmt.Errorf("caps: write: %w", err)
+	}
+	if err := os.Rename(tmp, c.path); err != nil {
+		return fmt.Errorf("caps: write: %w", err)
+	}
+	return nil
+}
+
+// SpendOperatorTx checks and records one operator tx that may spend up to
+// ugnot (fee + max deposit). draft marks a RequestDraft call. Nothing is
+// recorded when a cap would be exceeded, or when the state can't be saved.
+func (c *Caps) SpendOperatorTx(draft bool, ugnot int64) error {
+	if ugnot < 0 {
+		return errors.New("caps: negative spend")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.roll()
+	switch {
+	case c.st.OperatorTxs+1 > OperatorTxPerDay:
+		return fmt.Errorf("%w: %d operator txs per UTC day", ErrCap, OperatorTxPerDay)
+	case draft && c.st.Drafts+1 > DraftsPerDay:
+		return fmt.Errorf("%w: %d draft requests per UTC day", ErrCap, DraftsPerDay)
+	case c.st.Ugnot+ugnot > UgnotPerDay:
+		return fmt.Errorf("%w: %d ugnot per UTC day (spent %d, this tx up to %d)", ErrCap, UgnotPerDay, c.st.Ugnot, ugnot)
+	}
+	prev := c.st
+	c.st.OperatorTxs++
+	if draft {
+		c.st.Drafts++
+	}
+	c.st.Ugnot += ugnot
+	if err := c.save(); err != nil {
+		c.st = prev
+		return err
+	}
+	return nil
+}
+
+// RefundUgnot gives back part of a reservation once the real spend is known
+// (same UTC day only; never below zero).
+func (c *Caps) RefundUgnot(n int64) {
+	if n <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.st.Day != c.day() {
+		return
+	}
+	c.st.Ugnot -= n
+	if c.st.Ugnot < 0 {
+		c.st.Ugnot = 0
+	}
+	_ = c.save()
+}
+
+// CheckModel refuses if spending worstNano more would pass the $1 cap.
+func (c *Caps) CheckModel(worstNano int64) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.st.ModelNano+worstNano > ModelNanoUSD {
+		return fmt.Errorf("%w: model spend $1.00 total (spent $%.6f, worst case of this call $%.6f)",
+			ErrCap, float64(c.st.ModelNano)/1e9, float64(worstNano)/1e9)
+	}
+	return nil
+}
+
+// AddModel records nano-USD actually spent on a model call.
+func (c *Caps) AddModel(nano int64) error {
+	if nano <= 0 {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.st.ModelNano += nano
+	return c.save()
+}
+
+// AllowDraftIP records one draft request from ip, refusing the 11th within
+// an hour. In memory only.
+func (c *Caps) AllowDraftIP(ip string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	cut := now.Add(-time.Hour)
+	if len(c.ips) >= maxIPs {
+		for k, ts := range c.ips {
+			if len(ts) == 0 || !ts[len(ts)-1].After(cut) {
+				delete(c.ips, k)
+			}
+		}
+	}
+	ts := c.ips[ip]
+	keep := ts[:0]
+	for _, t := range ts {
+		if t.After(cut) {
+			keep = append(keep, t)
+		}
+	}
+	if len(keep) >= DraftsPerIPHour {
+		c.ips[ip] = keep
+		return fmt.Errorf("%w: %d draft requests per IP per hour", ErrCap, DraftsPerIPHour)
+	}
+	c.ips[ip] = append(keep, now)
+	return nil
+}
+
+// Snapshot returns the current counters (daily ones rolled to today).
+func (c *Caps) Snapshot() State {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.roll()
+	return c.st
+}
