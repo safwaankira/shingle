@@ -77,6 +77,7 @@ type upstream struct {
 	mu      sync.Mutex
 	methods []string
 	queries []string
+	gasJSON string // auth/gasprice answer; "" = not found (fallback fee)
 }
 
 func newUpstream(t *testing.T) *upstream {
@@ -116,7 +117,12 @@ func newUpstream(t *testing.T) *upstream {
 		u.mu.Lock()
 		u.methods = append(u.methods, req.Method)
 		u.queries = append(u.queries, key)
+		gas := u.gasJSON
 		u.mu.Unlock()
+		if key == "auth/gasprice|" && gas != "" {
+			w.Write(rpcData(gas))
+			return
+		}
 		if f, ok := rpc[key]; ok {
 			w.Write(f)
 			return
@@ -337,7 +343,7 @@ func TestWriteToolNeverBroadcasts(t *testing.T) {
 	if len(m) != 1 || m[0].Type != "/vm.m_call" || m[0].Caller != "" || m[0].Send != "" || m[0].PkgPath != barkeep || m[0].Func != "Order" || len(m[0].Args) != 1 || m[0].Args[0] != "ale" {
 		t.Fatalf("unsignedTx %s", b)
 	}
-	wantCmd := "gnokey maketx call -pkgpath '" + barkeep + "' -func 'Order' -args 'ale' -gas-fee 1000000ugnot -gas-wanted 5000000 -broadcast -chainid 'gnoland-1' -remote '" + up.srv.URL + "' KEYNAME"
+	wantCmd := "gnokey maketx call -pkgpath '" + barkeep + "' -func 'Order' -args 'ale' -gas-fee 20000ugnot -gas-wanted 10000000 -broadcast -chainid 'gnoland-1' -remote '" + up.srv.URL + "' KEYNAME"
 	if wr.Gnokey != wantCmd {
 		t.Errorf("gnokey\n got %s\nwant %s", wr.Gnokey, wantCmd)
 	}

@@ -6,17 +6,88 @@ package txbuild
 import (
 	"errors"
 	"fmt"
+	"math/big"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 )
 
-// Fixed fee for every built call (SPEC: the human may raise it).
+// Fee policy for every built call (no simulation: the human may raise it).
 const (
-	GasFee    = "1000000ugnot"
-	GasWanted = "5000000"
+	DefaultGasWanted int64 = 10_000_000 // gas wanted per call
+	FeeMultiplier    int64 = 2          // fee = gas wanted × live gas price × 2, rounded up
+	MinFeeUgnot      int64 = 10_000     // floor: 0.01 GNOT
+	FallbackFeeUgnot int64 = 20_000     // used when the live gas price can't be read
 )
+
+// GasPrice is the chain's minimum gas price: Amount ugnot per Gas units
+// (auth/gasprice; mainnet reports 1ugnot per 1000 gas).
+type GasPrice struct {
+	Gas    int64
+	Amount int64
+}
+
+// NewFee returns a Fee of gasWanted gas and ugnot.
+func NewFee(gasWanted, ugnot int64) Fee {
+	return Fee{GasWanted: strconv.FormatInt(gasWanted, 10), GasFee: strconv.FormatInt(ugnot, 10) + "ugnot"}
+}
+
+// FallbackFee is the fee used when the live gas price is unknown.
+func FallbackFee() Fee { return NewFee(DefaultGasWanted, FallbackFeeUgnot) }
+
+// FeeFromPrice returns DefaultGasWanted gas with a fee of
+// ceil(DefaultGasWanted × gp.Amount / gp.Gas × FeeMultiplier) ugnot, at
+// least MinFeeUgnot. An unusable price gives FallbackFee.
+func FeeFromPrice(gp GasPrice) Fee {
+	if gp.Gas <= 0 || gp.Amount <= 0 {
+		return FallbackFee()
+	}
+	num := new(big.Int).Mul(big.NewInt(DefaultGasWanted), big.NewInt(gp.Amount))
+	num.Mul(num, big.NewInt(FeeMultiplier))
+	den := big.NewInt(gp.Gas)
+	q, r := new(big.Int).QuoRem(num, den, new(big.Int))
+	if r.Sign() > 0 {
+		q.Add(q, big.NewInt(1))
+	}
+	if !q.IsInt64() || q.Int64() > 1_000_000_000_000 { // absurd price: refuse to quote it
+		return FallbackFee()
+	}
+	ugnot := q.Int64()
+	if ugnot < MinFeeUgnot {
+		ugnot = MinFeeUgnot
+	}
+	return NewFee(DefaultGasWanted, ugnot)
+}
+
+var (
+	feeRe = regexp.MustCompile(`^[1-9][0-9]{0,18}ugnot$`)
+	gasRe = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
+)
+
+// ErrFee is returned for a malformed Fee.
+var ErrFee = errors.New(`fee must be gas "<n>" and fee "<n>ugnot"`)
+
+func checkFee(f Fee) error {
+	if !gasRe.MatchString(f.GasWanted) || !feeRe.MatchString(f.GasFee) {
+		return ErrFee
+	}
+	return nil
+}
+
+// GNOT renders the fee in GNOT for humans: "0.02".
+func (f Fee) GNOT() string {
+	n, err := strconv.ParseInt(strings.TrimSuffix(f.GasFee, "ugnot"), 10, 64)
+	if err != nil {
+		return f.GasFee
+	}
+	s := strconv.FormatInt(n/1_000_000, 10)
+	if frac := n % 1_000_000; frac != 0 {
+		s += "." + strings.TrimRight(fmt.Sprintf("%06d", frac), "0")
+	}
+	return s
+}
 
 // KeyPlaceholder stands in for the signer's gnokey key name. It is plain
 // text, so a pasted command never hits shell redirection.
@@ -76,18 +147,22 @@ func checkSend(send string) error {
 	return ErrSend
 }
 
-// UnsignedCall returns the unsigned tx for pkgPath.fn(args...).
+// UnsignedCall returns the unsigned tx for pkgPath.fn(args...) with
+// FallbackFee.
 func UnsignedCall(pkgPath, fn string, args []Arg) (Tx, error) {
-	return UnsignedCallSend(pkgPath, fn, args, "")
+	return UnsignedCallSend(pkgPath, fn, args, "", FallbackFee())
 }
 
 // UnsignedCallSend is UnsignedCall with coins in the msg's send field
-// ("" or "<n>ugnot").
-func UnsignedCallSend(pkgPath, fn string, args []Arg, send string) (Tx, error) {
+// ("" or "<n>ugnot") and the given fee.
+func UnsignedCallSend(pkgPath, fn string, args []Arg, send string, fee Fee) (Tx, error) {
 	if err := check(pkgPath, fn); err != nil {
 		return Tx{}, err
 	}
 	if err := checkSend(send); err != nil {
+		return Tx{}, err
+	}
+	if err := checkFee(fee); err != nil {
 		return Tx{}, err
 	}
 	vals, err := values(args)
@@ -99,7 +174,7 @@ func UnsignedCallSend(pkgPath, fn string, args []Arg, send string) (Tx, error) {
 			Type: "/vm.m_call", Caller: "", Send: send,
 			PkgPath: pkgPath, Func: fn, Args: vals,
 		}},
-		Fee:        Fee{GasWanted: GasWanted, GasFee: GasFee},
+		Fee:        fee,
 		Signatures: []any{},
 		Memo:       "",
 	}, nil
@@ -113,17 +188,21 @@ func ShellQuote(s string) string {
 }
 
 // GnokeyCommand returns a one-line `gnokey maketx call` for a human to run
-// with their own key. Values with line breaks are refused.
+// with their own key, with FallbackFee. Values with line breaks are refused.
 func GnokeyCommand(pkgPath, fn string, args []Arg, chainID, remote string) (string, error) {
-	return GnokeyCommandSend(pkgPath, fn, args, "", chainID, remote)
+	return GnokeyCommandSend(pkgPath, fn, args, "", FallbackFee(), chainID, remote)
 }
 
-// GnokeyCommandSend is GnokeyCommand with a -send flag when send is set.
-func GnokeyCommandSend(pkgPath, fn string, args []Arg, send, chainID, remote string) (string, error) {
+// GnokeyCommandSend is GnokeyCommand with a -send flag when send is set and
+// the given fee.
+func GnokeyCommandSend(pkgPath, fn string, args []Arg, send string, fee Fee, chainID, remote string) (string, error) {
 	if err := check(pkgPath, fn, chainID, remote); err != nil {
 		return "", err
 	}
 	if err := checkSend(send); err != nil {
+		return "", err
+	}
+	if err := checkFee(fee); err != nil {
 		return "", err
 	}
 	vals, err := values(args)
@@ -142,7 +221,7 @@ func GnokeyCommandSend(pkgPath, fn string, args []Arg, send, chainID, remote str
 	if send != "" {
 		b.WriteString(" -send " + ShellQuote(send))
 	}
-	b.WriteString(" -gas-fee " + GasFee + " -gas-wanted " + GasWanted + " -broadcast -chainid ")
+	b.WriteString(" -gas-fee " + fee.GasFee + " -gas-wanted " + fee.GasWanted + " -broadcast -chainid ")
 	b.WriteString(ShellQuote(chainID))
 	b.WriteString(" -remote ")
 	b.WriteString(ShellQuote(remote))
@@ -157,7 +236,10 @@ func GnowebLink(gnoweb, pkgPath, fn string, args []Arg) (string, error) {
 }
 
 // GnowebLinkSend is GnowebLink with gnoweb's ".send" field set when send is
-// set (gnoweb prints it into the command it offers).
+// set. gnoweb (pkg/gnoweb/handler_http.go, WebQuery ".send") shows the
+// amount in a warning with an "Add to the command" switch that starts off:
+// the human must confirm the coins; there is no parameter that adds them
+// silently. Verified on mainnet gno.land 2026-12-17.
 func GnowebLinkSend(gnoweb, pkgPath, fn string, args []Arg, send string) (string, error) {
 	if err := check(gnoweb, pkgPath, fn); err != nil {
 		return "", err

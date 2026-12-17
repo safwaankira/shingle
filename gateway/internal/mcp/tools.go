@@ -252,7 +252,7 @@ func (t Tool) call(ctx context.Context, env *Env, raw json.RawMessage) *sdk.Call
 		return fail(err.Error())
 	}
 	if t.Kind == "write" {
-		return t.write(env, args, send)
+		return t.write(ctx, env, args, send)
 	}
 	return t.read(ctx, env, args)
 }
@@ -437,16 +437,17 @@ type WriteResult struct {
 	Note       string     `json:"note"`
 }
 
-func (t Tool) write(env *Env, args []arg, send string) *sdk.CallToolResult {
+func (t Tool) write(ctx context.Context, env *Env, args []arg, send string) *sdk.CallToolResult {
+	fee, live := env.Chain.TxFee(ctx)
 	targs := make([]txbuild.Arg, len(args))
 	for i, a := range args {
 		targs[i] = txbuild.Arg{Name: a.Name, Value: a.gnokey}
 	}
-	tx, err := txbuild.UnsignedCallSend(env.Realm, t.Function, targs, send)
+	tx, err := txbuild.UnsignedCallSend(env.Realm, t.Function, targs, send, fee)
 	if err != nil {
 		return fail(err.Error())
 	}
-	cmd, err := txbuild.GnokeyCommandSend(env.Realm, t.Function, targs, send, env.Chain.ChainID, env.Chain.RPC)
+	cmd, err := txbuild.GnokeyCommandSend(env.Realm, t.Function, targs, send, fee, env.Chain.ChainID, env.Chain.RPC)
 	if err != nil {
 		return fail(err.Error())
 	}
@@ -461,7 +462,12 @@ func (t Tool) write(env *Env, args []arg, send string) *sdk.CallToolResult {
 	} else if t.Payable {
 		coins = " This function reads the coins sent with it; no coins are attached (pass send to attach some)."
 	}
-	msg := fmt.Sprintf("Nothing was sent. A human must sign this %s call on %s."+coins+"\n\n"+
+	priced := "at the live gas price ×2"
+	if !live {
+		priced = "default; the live gas price could not be read"
+	}
+	feeLine := fmt.Sprintf(" Network fee ≈ %s GNOT (%s, %s gas wanted, %s); raise it if the chain asks for more.", fee.GNOT(), fee.GasFee, fee.GasWanted, priced)
+	msg := fmt.Sprintf("Nothing was sent. A human must sign this %s call on %s."+coins+feeLine+"\n\n"+
 		"Sign with gnokey (replace KEYNAME with your key name):\n%s\n\nOr open in gnoweb and sign with your wallet:\n%s",
 		t.Function, env.Chain.ChainID, cmd, link)
 	return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: msg}}, StructuredContent: wr}

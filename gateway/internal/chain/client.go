@@ -13,7 +13,10 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/safwaankira/shingle/gateway/internal/txbuild"
 )
 
 // CallTimeout bounds every single call (each attempt).
@@ -29,6 +32,13 @@ type Client struct {
 	ChainID  string // e.g. gnoland-1
 	Registry string // registry realm path
 	HTTP     *http.Client
+
+	feeMu   sync.Mutex
+	feeAt   time.Time // when fee was cached
+	feeTTL  time.Duration
+	fee     txbuild.Fee
+	feeLive bool
+	now     func() time.Time // test seam; nil = time.Now
 }
 
 // ErrRedirect is returned for any upstream redirect: the gateway's HTTP
