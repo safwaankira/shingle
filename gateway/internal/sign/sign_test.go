@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func card(name string, skills int) []byte {
@@ -157,5 +158,33 @@ func TestLongPathMiddleEllipsis(t *testing.T) {
 	got := middle(p, 46)
 	if len([]rune(got)) != 46 || !strings.HasSuffix(got, "shingle/barkeep/v0") || !strings.HasPrefix(got, "gno.land/r/") {
 		t.Fatalf("%q", got)
+	}
+}
+
+// R3: the subtitle runs the middle ellipsis before clamping, so a long path
+// keeps its realm name ("barkeep/v0") instead of ending in "bark…".
+func TestSubtitleKeepsRealmName(t *testing.T) {
+	p := "gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/barkeep/v0"
+	got := subtitle(p)
+	if !strings.HasSuffix(got, "barkeep/v0") || utf8.RuneCountInString(got) > 46 {
+		t.Fatalf("%q", got)
+	}
+	s, _ := FromCard(card("Barkeep", 3), p, "VERIFIED")
+	if svg := Render(s, Options{}); !strings.Contains(svg, "shingle/barkeep/v0</text>") {
+		t.Fatal("rendered sign lost the realm name")
+	}
+}
+
+// R3: the seal is a smooth curve (no straight rim segments) with an id.
+func TestSealSmooth(t *testing.T) {
+	s, _ := FromCard(card("Wugnot", 3), "gno.land/r/gnoland/wugnot", "DRAFT")
+	svg := Render(s, Options{})
+	i := strings.Index(svg, `<g id="seal"`)
+	if i < 0 {
+		t.Fatal("no seal group")
+	}
+	end := strings.Index(svg[i:], "<text")
+	if strings.Contains(svg[i:i+end], " L") {
+		t.Fatal("seal rim still has straight segments")
 	}
 }

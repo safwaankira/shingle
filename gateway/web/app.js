@@ -1,7 +1,9 @@
 "use strict";
 (() => {
   const $ = (id) => document.getElementById(id);
-  const form = $("ask"), input = $("realm"), err = $("err"), result = $("result"), signEl = $("sign");
+  const form = $("ask"), input = $("realm"), err = $("err"), result = $("result"), signEl = $("sign"), actions = $("actions");
+  const seal = $("trust"), tip = $("trust-tip");
+  const home = "gno.land/r/gnoland/wugnot";
   const origin = location.origin;
   const tips = {
     VERIFIED: "VERIFIED: the realm publishes this card itself, through the Shingle package.",
@@ -44,6 +46,7 @@
 
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 
+  // push: add a history entry; false: replace it; null: leave the URL alone.
   async function load(raw, push) {
     const p = normalise(raw);
     input.value = p;
@@ -64,7 +67,7 @@
           : cr.status === 400 ? "That isn't a realm path. Realm paths look like gno.land/r/<namespace>/<name>."
           : cr.status === 429 ? "Too many lookups from here. Wait a minute and try again."
           : "The chain didn't answer. Try again in a moment.");
-        result.hidden = true;
+        result.hidden = true; actions.hidden = true;
         return;
       }
       card = await cr.json();
@@ -77,11 +80,11 @@
     }
     render(p, card, svg);
     // The path is [a-z0-9_/.-] only (checked above): readable in the URL as is.
-    history[push ? "pushState" : "replaceState"]({ r: p }, "", location.pathname + "?r=" + p);
+    if (push !== null) history[push ? "pushState" : "replaceState"]({ r: p }, "", location.pathname + "?r=" + p);
     document.title = (card.card && card.card.name ? card.card.name + " · " : "") + "Shingle: hang out your shingle";
     const ms = Math.round(performance.now() - t0);
     window.shingleLastLoadMs = ms;
-    if (push) result.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+    if (push && !matchMedia("(min-width: 960px)").matches) result.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
   }
 
   function render(p, data, svg) {
@@ -100,9 +103,9 @@
     }
     signEl.classList.remove("swing"); void signEl.offsetWidth; signEl.classList.add("swing");
 
-    const seal = $("trust");
-    seal.textContent = trust; seal.dataset.t = trust;
-    $("trust-tip").textContent = tips[trust] || tips.UNVERIFIED;
+    seal.textContent = "Trust seal: " + trust + ". What does this mean?";
+    tip.textContent = tips[trust] || tips.UNVERIFIED;
+    showTip(false);
 
     const mcp = origin + "/mcp/" + p;
     $("cmd").textContent = "claude mcp add --transport http shingle-" + shortName(p) + " " + mcp;
@@ -126,11 +129,27 @@
     });
     $("menu-sum").textContent = skills.length === 1 ? "1 skill as text" : skills.length + " skills as text";
     $("desktop").hidden = true; $("add-desktop").setAttribute("aria-expanded", "false");
-    result.hidden = false;
+    result.hidden = false; actions.hidden = false;
+  }
+
+  // The wax seal on the sign is the trust button: hover or focus shows the
+  // explanation, a click pins it, Escape closes it.
+  let pinned = false;
+  function showTip(on) {
+    tip.hidden = !on;
+    seal.setAttribute("aria-expanded", String(on));
+    if (!on) pinned = false;
   }
 
   form.addEventListener("submit", (e) => { e.preventDefault(); load(input.value, true); });
   document.querySelectorAll(".chips button").forEach((b) => b.addEventListener("click", () => load(b.dataset.r, true)));
+  seal.setAttribute("aria-describedby", "trust-tip");
+  seal.addEventListener("mouseenter", () => showTip(true));
+  seal.addEventListener("mouseleave", () => { if (!pinned) showTip(false); });
+  seal.addEventListener("focus", () => showTip(true));
+  seal.addEventListener("blur", () => showTip(false));
+  seal.addEventListener("click", () => { pinned = !pinned || tip.hidden; showTip(pinned); });
+  addEventListener("keydown", (e) => { if (e.key === "Escape" && !tip.hidden) { showTip(false); } });
   $("add-code").addEventListener("click", (e) => copy($("cmd").textContent, e.currentTarget, "Add to Claude Code"));
   $("add-desktop").addEventListener("click", (e) => {
     const d = $("desktop"), open = d.hidden;
@@ -140,5 +159,6 @@
   addEventListener("popstate", () => { const r = new URL(location.href).searchParams.get("r"); if (r) load(r, false); });
 
   const start = new URL(location.href).searchParams.get("r");
-  if (start) load(start, false); else input.focus({ preventScroll: true });
+  // No realm asked for: hang wugnot's sign so the wall is never bare.
+  if (start) load(start, false); else load(home, null);
 })();

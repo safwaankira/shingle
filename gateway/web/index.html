@@ -19,7 +19,7 @@
 <script src="/assets/app.js?v={{v}}" defer></script>
 </head>
 <body>
-<main>
+<main class="layout">
   <header class="intro">
     <p class="mark">Shingle</p>
     <h1>Every Gno realm can tell agents what it serves.</h1>
@@ -31,30 +31,47 @@
            placeholder="gno.land/r/gnoland/wugnot" aria-describedby="err">
     <button type="submit">Read the sign</button>
   </form>
-  <ul class="chips" aria-label="Example realms">
-    <li><button type="button" data-r="gno.land/r/gnoland/wugnot">gno.land/r/gnoland/wugnot</button></li>
-    <li><button type="button" data-r="gno.land/r/gnoland/blog">gno.land/r/gnoland/blog</button></li>
-    <li><button type="button" data-r="gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/barkeep/v0">gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/barkeep/v0</button></li>
-    <li><button type="button" data-r="gno.land/r/gov/dao">gno.land/r/gov/dao</button></li>
-  </ul>
   <p id="err" class="err" role="alert" hidden></p>
 
-  <section id="result" class="result" hidden aria-live="polite">
-    <div class="bracket" aria-hidden="true"></div>
-    <div id="sign" class="sign" aria-hidden="true"></div>
+  <ul class="chips" aria-label="Example realms">
+    <li><button type="button" data-r="gno.land/r/gnoland/wugnot" title="gno.land/r/gnoland/wugnot">r/gnoland/wugnot</button></li>
+    <li><button type="button" data-r="gno.land/r/gnoland/blog" title="gno.land/r/gnoland/blog">r/gnoland/blog</button></li>
+    <li><button type="button" data-r="gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/barkeep/v0" title="gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/barkeep/v0">barkeep (example)</button></li>
+    <li><button type="button" data-r="gno.land/r/gov/dao" title="gno.land/r/gov/dao">r/gov/dao</button></li>
+  </ul>
 
-    <div class="trust">
-      <button type="button" id="trust" class="seal" aria-describedby="trust-tip"></button>
-      <p id="trust-tip" role="tooltip" class="tip"></p>
+  <section id="result" class="result" hidden aria-live="polite" aria-label="Realm sign">
+    <div class="hang">
+      <svg class="bracket" viewBox="0 0 640 76" aria-hidden="true" focusable="false">
+        <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16 68 C64 64 106 44 128 17" stroke="#0C0A08" stroke-width="8"/>
+          <path d="M16 68 C64 64 106 44 128 17" stroke="#3A3631" stroke-width="5"/>
+          <path d="M30 19 C30 40 48 50 66 44 C80 39 78 24 66 24 C57 24 56 34 63 36" stroke="#0C0A08" stroke-width="6"/>
+          <path d="M30 19 C30 40 48 50 66 44 C80 39 78 24 66 24 C57 24 56 34 63 36" stroke="#4B4640" stroke-width="3"/>
+        </g>
+        <rect x="2" y="0" width="14" height="74" rx="3" fill="#1E1B18" stroke="#0C0A08" stroke-width="2"/>
+        <circle cx="9" cy="12" r="2.6" fill="#5A544C"/><circle cx="9" cy="62" r="2.6" fill="#5A544C"/>
+        <rect x="12" y="10" width="592" height="9" rx="3" fill="#1E1B18" stroke="#0C0A08" stroke-width="2"/>
+        <path d="M16 12.5 H600" stroke="#5A544C" stroke-width="1.4" stroke-linecap="round"/>
+        <rect x="600" y="7" width="6" height="15" rx="2" fill="#2A2622" stroke="#0C0A08" stroke-width="1.5"/>
+        <circle cx="614" cy="14.5" r="7" fill="#2A2622" stroke="#0C0A08" stroke-width="2"/>
+        <circle cx="612" cy="12" r="2" fill="#6A645B"/>
+        <path d="M620 9.5 C626 11 632 13 638 14.5 C632 16 626 18 620 19.5 Z" fill="#2A2622" stroke="#0C0A08" stroke-width="1.5"/>
+      </svg>
+      <div id="sign" class="sign" aria-hidden="true"></div>
+      <button type="button" id="trust" class="seal-hit" aria-expanded="false" aria-controls="trust-tip"></button>
+      <p id="trust-tip" class="tip" role="tooltip" hidden></p>
     </div>
+  </section>
 
+  <div id="actions" class="actions" hidden>
     <p class="promise">Agents read for free. Anything that changes state comes back unsigned, and you sign it.</p>
 
     <div class="install">
       <button type="button" id="add-code" class="primary">Add to Claude Code</button>
       <button type="button" id="add-desktop" aria-expanded="false" aria-controls="desktop">Add to Claude Desktop</button>
     </div>
-    <pre class="cmd"><code id="cmd"></code></pre>
+    <pre class="cmd" tabindex="0" aria-label="Claude Code command"><code id="cmd"></code></pre>
 
     <div id="desktop" class="desktop" hidden>
       <ol>
@@ -70,7 +87,7 @@
     </details>
 
     <p class="links"><a id="a2a-link" href="#">A2A card</a> <a id="raw-link" href="#">Raw JSON</a></p>
-  </section>
+  </div>
 </main>
 <footer>
   <a href="https://github.com/safwaankira/shingle">Built for Gnome Tavern on Gno.land · open source</a>

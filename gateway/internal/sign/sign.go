@@ -44,9 +44,10 @@ var SealColor = map[string]string{
 const (
 	Width      = 640
 	MaxSkills  = 8
-	maxTitle   = 34 // runes
-	maxSkill   = 30 // runes per skill name on the board
-	maxPath    = 64 // runes
+	maxTitle   = 34  // runes
+	maxSkill   = 30  // runes per skill name on the board
+	maxPath    = 64  // runes shown
+	maxPathIn  = 400 // runes read before the middle ellipsis
 	TTL        = 60 * time.Second
 	cacheMax   = 500
 	rowHeight  = 36
@@ -216,7 +217,7 @@ func Render(s Sign, o Options) string {
 	ty := boardTop + 66
 	fmt.Fprintf(&b, `<text class="t" x="%d" y="%d" font-size="%.1f" fill="%s" opacity=".7">%s</text>`, fx+26, ty+2, size, Ink, esc(title))
 	fmt.Fprintf(&b, `<text class="t" x="%d" y="%d" font-size="%.1f" fill="url(#gilt)" stroke="#5A3F0C" stroke-width=".6">%s</text>`, fx+24, ty, size, esc(title))
-	fmt.Fprintf(&b, `<text class="t" x="%d" y="%d" font-size="13" fill="%s" fill-opacity=".8" letter-spacing=".4">%s</text>`, fx+26, ty+26, Chalk, esc(middle(clamp(s.Path, maxPath), 46)))
+	fmt.Fprintf(&b, `<text class="t" x="%d" y="%d" font-size="13" fill="%s" fill-opacity=".8" letter-spacing=".4">%s</text>`, fx+26, ty+26, Chalk, esc(subtitle(s.Path)))
 
 	seal(&b, rng, boardRight-84, boardTop+62, s.Trust)
 
@@ -303,30 +304,47 @@ func grain(b *strings.Builder, rng *rand.Rand, x, y, w, h int) {
 	b.WriteString(`</g></g>`)
 }
 
-// seal draws a wax seal with an uneven rim at (cx, cy).
+// seal draws a wax seal at (cx, cy): a smooth blob (closed Catmull-Rom
+// curve through jittered rim points), two or three small drips, a pressed
+// ring and the trust word. The group has id "seal" so the page can place its
+// trust button over it.
 func seal(b *strings.Builder, rng *rand.Rand, cx, cy int, trust string) {
 	col, ok := SealColor[trust]
 	if !ok {
 		col = SealColor["UNVERIFIED"]
 	}
-	var d strings.Builder
-	n := 22
+	const n = 14
+	var px, py [n]float64
 	for i := 0; i < n; i++ {
-		a := 2 * math.Pi * float64(i) / float64(n)
-		r := 48 + rng.Float64()*5
-		px, py := float64(cx)+r*math.Cos(a), float64(cy)+r*math.Sin(a)
-		if i == 0 {
-			fmt.Fprintf(&d, "M%.1f %.1f", px, py)
-		} else {
-			fmt.Fprintf(&d, " L%.1f %.1f", px, py)
-		}
+		a := 2 * math.Pi * float64(i) / n
+		r := 47 + rng.Float64()*5
+		px[i], py[i] = float64(cx)+r*math.Cos(a), float64(cy)+r*math.Sin(a)
+	}
+	var d strings.Builder
+	fmt.Fprintf(&d, "M%.1f %.1f", px[0], py[0])
+	for i := 0; i < n; i++ {
+		p0, p1, p2, p3 := (i+n-1)%n, i, (i+1)%n, (i+2)%n
+		fmt.Fprintf(&d, " C%.1f %.1f %.1f %.1f %.1f %.1f",
+			px[p1]+(px[p2]-px[p0])/6, py[p1]+(py[p2]-py[p0])/6,
+			px[p2]-(px[p3]-px[p1])/6, py[p2]-(py[p3]-py[p1])/6,
+			px[p2], py[p2])
 	}
 	d.WriteString("Z")
-	fmt.Fprintf(b, `<g transform="rotate(%.1f %d %d)">`, rng.Float64()*16-8, cx, cy)
-	fmt.Fprintf(b, `<path d="%s" fill="%s" opacity=".5" transform="translate(3 4)"/>`, d.String(), Ink)
-	fmt.Fprintf(b, `<path d="%s" fill="%s"/><path d="%s" fill="url(#wax)"/>`, d.String(), col, d.String())
-	fmt.Fprintf(b, `<circle cx="%d" cy="%d" r="41" fill="none" stroke="#000" stroke-opacity=".28" stroke-width="2"/>`, cx, cy)
-	fmt.Fprintf(b, `<circle cx="%d" cy="%d" r="38" fill="none" stroke="#fff" stroke-opacity=".22"/>`, cx, cy)
+	// Drips: short rounded tongues from the lower rim.
+	var drips strings.Builder
+	for i, k := 0, 2+rng.IntN(2); i < k; i++ {
+		a := math.Pi*0.25 + rng.Float64()*math.Pi*0.5 // lower half
+		x := float64(cx) + 46*math.Cos(a)
+		y := float64(cy) + 46*math.Sin(a)
+		l, w := 6+rng.Float64()*7, 4+rng.Float64()*2.5
+		fmt.Fprintf(&drips, `<path d="M%.1f %.1f C%.1f %.1f %.1f %.1f %.1f %.1f S%.1f %.1f %.1f %.1f Z"/>`,
+			x-w, y-2, x-w, y+l*0.6, x-w*0.6, y+l, x, y+l, x+w, y+l*0.6, x+w, y-2)
+	}
+	fmt.Fprintf(b, `<g id="seal" transform="rotate(%.1f %d %d)">`, rng.Float64()*16-8, cx, cy)
+	fmt.Fprintf(b, `<g fill="%s" opacity=".5" transform="translate(3 4)"><path d="%s"/>%s</g>`, Ink, d.String(), drips.String())
+	fmt.Fprintf(b, `<g fill="%s"><path d="%s"/>%s</g><path d="%s" fill="url(#wax)"/>`, col, d.String(), drips.String(), d.String())
+	fmt.Fprintf(b, `<circle cx="%d" cy="%d" r="38" fill="none" stroke="#000" stroke-opacity=".28" stroke-width="2.5"/>`, cx, cy)
+	fmt.Fprintf(b, `<circle cx="%d" cy="%d" r="35.5" fill="none" stroke="#fff" stroke-opacity=".22"/>`, cx, cy)
 	fmt.Fprintf(b, `<text class="t" x="%d" y="%d" font-size="11" text-anchor="middle" fill="%s" letter-spacing=".2">%s</text>`, cx, cy+4, Ink, esc(trustLabel(trust)))
 	b.WriteString(`</g>`)
 }
@@ -380,6 +398,12 @@ func clamp(s string, n int) string {
 		count++
 	}
 	return b.String()
+}
+
+// subtitle is the path line under the title: middle-ellipsis first, so the
+// realm's own name at the end survives, then cleaned and clamped.
+func subtitle(path string) string {
+	return clamp(middle(clamp(path, maxPathIn), 46), maxPath)
 }
 
 // middle shortens s to n runes with an ellipsis in the middle, keeping the
