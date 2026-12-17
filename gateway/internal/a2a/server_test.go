@@ -78,6 +78,10 @@ func newUpstream(t *testing.T) *upstream {
 	for _, p := range []string{reg, wugnot, blog, adminOnly} {
 		rpc["vm/qpkgmeta_json|"+p] = rpcData(`{"path":"` + p + `","status":"live","creator":"g1x"}`)
 	}
+	rpc["vm/qeval|"+reg+".ListTasksJSON(0, 3)"] = qstr("[" + taskJSON(8, "TASK_STATE_COMPLETED", "") + "," + taskJSON(7, "TASK_STATE_FAILED", "bad") + "," + taskJSON(6, "TASK_STATE_FAILED", "bad") + "]")
+	rpc["vm/qeval|"+reg+".ListTasksJSON(6, 3)"] = qstr("[" + taskJSON(2, "TASK_STATE_COMPLETED", "") + "," + taskJSON(1, "TASK_STATE_FAILED", "bad") + "]")
+	rpc["vm/qeval|"+reg+".ListTasksJSON(6, 2)"] = rpc["vm/qeval|"+reg+".ListTasksJSON(6, 3)"]
+	rpc["vm/qeval|"+reg+".TaskJSON(200)"] = qstr(strings.Replace(taskJSON(200, "TASK_STATE_COMPLETED", ""), blog, wugnot, 1))
 	rpc["vm/qpkgmeta_json|"+ghost] = rpcData(`{"path":"` + ghost + `","status":"absent"}`)
 	rpc["vm/qeval|"+reg+".ListTasksJSON(0, 50)"] = qstr("[" + strings.Replace(taskJSON(9, "TASK_STATE_WORKING", ""), blog, wugnot, 1) + "," + taskJSON(8, "TASK_STATE_COMPLETED", "") + "]")
 	for i, s := range allStates {

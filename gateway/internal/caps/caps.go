@@ -76,9 +76,10 @@ func Open(dir string, now func() time.Time) (*Caps, error) {
 
 func (c *Caps) day() int64 { return c.now().UTC().Unix() / 86400 }
 
-// roll resets the daily counters on a new UTC day. Caller holds mu.
+// roll resets the daily counters on a later UTC day only: a clock that
+// steps back never resets them. Caller holds mu.
 func (c *Caps) roll() {
-	if d := c.day(); d != c.st.Day {
+	if d := c.day(); d > c.st.Day {
 		c.st.Day = d
 		c.st.Drafts = 0
 		c.st.OperatorTxs = 0
@@ -86,16 +87,42 @@ func (c *Caps) roll() {
 	}
 }
 
+// save writes the state to a temp file, fsyncs it, renames it over the
+// state file and fsyncs the directory, so a crash leaves the old or the new
+// state, never a torn one.
 func (c *Caps) save() error {
 	b, _ := json.Marshal(c.st)
 	tmp := c.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("caps: write: %w", err)
+	}
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return fmt.Errorf("caps: write: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return fmt.Errorf("caps: fsync: %w", err)
+	}
+	if err := f.Close(); err != nil {
 		return fmt.Errorf("caps: write: %w", err)
 	}
 	if err := os.Rename(tmp, c.path); err != nil {
 		return fmt.Errorf("caps: write: %w", err)
 	}
+	if d, err := os.Open(filepath.Dir(c.path)); err == nil {
+		_ = d.Sync()
+		d.Close()
+	}
 	return nil
+}
+
+// Flush writes the current state to disk (used on shutdown).
+func (c *Caps) Flush() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.save()
 }
 
 // CheckOperatorTx checks the tx, draft and GNOT caps for one more operator

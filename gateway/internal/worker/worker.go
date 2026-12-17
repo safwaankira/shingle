@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/safwaankira/shingle/gateway/internal/caps"
+	"github.com/safwaankira/shingle/gateway/internal/cards"
 	"github.com/safwaankira/shingle/gateway/internal/chain"
 	"github.com/safwaankira/shingle/gateway/internal/signer"
 )
@@ -120,7 +121,9 @@ type Task struct {
 	UpdatedHeight int64  `json:"updatedHeight"`
 }
 
-// Run polls until ctx ends.
+// Run polls until ctx ends. Stopping is graceful: a task already started
+// runs to the end with a context that is not cancelled (its tx is finished,
+// not abandoned mid-flight), and no new task is started.
 func (w *Worker) Run(ctx context.Context) {
 	iv := w.Interval
 	if iv <= 0 {
@@ -129,7 +132,7 @@ func (w *Worker) Run(ctx context.Context) {
 	t := time.NewTicker(iv)
 	defer t.Stop()
 	for {
-		if err := w.Once(ctx); err != nil && ctx.Err() == nil {
+		if err := w.once(ctx, context.WithoutCancel(ctx)); err != nil && ctx.Err() == nil {
 			w.log().Warn("worker pass failed", "err", err)
 		}
 		select {
@@ -168,7 +171,13 @@ func ListTasks(ctx context.Context, r TaskLister, registry string, offset, limit
 // then handles every SUBMITTED one, oldest first, one at a time. It stops at
 // the first SUBMITTED task that could not be settled (e.g. a cap), so it is
 // retried on the next pass.
-func (w *Worker) Once(ctx context.Context) error {
+func (w *Worker) Once(ctx context.Context) error { return w.once(ctx, ctx) }
+
+// once runs one pass. stop is checked before each task; work runs each task.
+func (w *Worker) once(stop, ctx context.Context) error {
+	if stop.Err() != nil {
+		return nil
+	}
 	ts, err := ListTasks(ctx, w.Chain, w.Registry, 0, listLimit)
 	if err != nil {
 		return fmt.Errorf("list tasks: %w", err)
@@ -188,9 +197,12 @@ func (w *Worker) Once(ctx context.Context) error {
 	sort.Slice(todo, func(i, j int) bool { return todo[i].ID < todo[j].ID })
 	sort.Slice(working, func(i, j int) bool { return working[i].ID < working[j].ID })
 	if len(working) > 0 {
-		w.recoverStale(ctx, working)
+		w.recoverStale(stop, ctx, working)
 	}
 	for _, t := range todo {
+		if stop.Err() != nil {
+			return nil
+		}
 		if err := w.Handle(ctx, t); err != nil {
 			return fmt.Errorf("task %d: %w", t.ID, err)
 		}
@@ -214,7 +226,7 @@ func utcDay(t time.Time) int64 { return t.UTC().Unix() / 86400 }
 // replaced). A stale task is drafted again once; if that does not settle it,
 // it is failed. If FailTask is refused by a cap, it is logged and tried again
 // on the next UTC day.
-func (w *Worker) recoverStale(ctx context.Context, working []Task) {
+func (w *Worker) recoverStale(stop, ctx context.Context, working []Task) {
 	height, err := w.Chain.LatestHeight(ctx)
 	if err != nil {
 		w.log().Warn("stale check: no chain height", "err", err)
@@ -223,6 +235,9 @@ func (w *Worker) recoverStale(ctx context.Context, working []Task) {
 	staleBlocks := int64(StaleAfter / BlockTime)
 	today := utcDay(w.now())
 	for _, t := range working {
+		if stop.Err() != nil {
+			return
+		}
 		if height-t.UpdatedHeight < staleBlocks {
 			continue
 		}
@@ -265,6 +280,10 @@ func (w *Worker) Handle(ctx context.Context, t Task) error {
 	log := w.log().With("task", t.ID)
 	id := strconv.FormatUint(t.ID, 10)
 	realm := t.Input
+	if !cards.ValidPath(realm) {
+		log.Info("invalid realm path; rejecting")
+		return w.send(ctx, log, "RejectTask", id, "invalid realm path")
+	}
 
 	help, err := w.Chain.HelpJSON(ctx, realm)
 	if errors.Is(err, chain.ErrNotFound) || chain.IsPkgNotFound(err) {

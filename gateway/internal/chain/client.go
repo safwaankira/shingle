@@ -31,6 +31,18 @@ type Client struct {
 	HTTP     *http.Client
 }
 
+// ErrRedirect is returned for any upstream redirect: the gateway's HTTP
+// clients never follow one.
+var ErrRedirect = errors.New("upstream redirect refused")
+
+// NewHTTPClient returns an HTTP client that refuses redirects. Every
+// outbound client in the gateway (chain, signer, model) uses one.
+func NewHTTPClient() *http.Client {
+	return &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return ErrRedirect }}
+}
+
+var defaultClient = NewHTTPClient()
+
 // ChainError is an error reported by the chain itself (ResponseBase.Error).
 // Type is the amino type, e.g. "/vm.InvalidPkgPathError". Msg is the first
 // message trace line only; stack traces are never kept.
@@ -267,7 +279,7 @@ func firstTrace(log string) string {
 func (c *Client) do(ctx context.Context, method, url string, body []byte) ([]byte, int, error) {
 	hc := c.HTTP
 	if hc == nil {
-		hc = http.DefaultClient
+		hc = defaultClient
 	}
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {

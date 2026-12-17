@@ -190,10 +190,37 @@ func isAddress(typ string) bool { return typ == "address" || typ == "std.Address
 
 // Register adds t's handler to s.
 func (t Tool) Register(s *sdk.Server, env *Env) {
-	s.AddTool(&sdk.Tool{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema()},
+	st := &sdk.Tool{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema(), Annotations: t.annotations()}
+	if t.Kind == "write" && !t.Operator {
+		st.OutputSchema = writeOutputSchema
+	}
+	s.AddTool(st,
 		func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 			return t.call(ctx, env, req.Params.Arguments), nil
 		})
+}
+
+// annotations: reads are read-only; writes build an unsigned tx and send
+// nothing, so they are not destructive, but they are about the open world
+// (a chain a human will sign for).
+func (t Tool) annotations() *sdk.ToolAnnotations {
+	yes, no := true, false
+	if t.Kind == "write" {
+		return &sdk.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &no, OpenWorldHint: &yes}
+	}
+	return &sdk.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &yes}
+}
+
+// writeOutputSchema describes WriteResult.
+var writeOutputSchema = map[string]any{
+	"type":     "object",
+	"required": []string{"unsignedTx", "gnokey", "gnowebLink", "note"},
+	"properties": map[string]any{
+		"unsignedTx": map[string]any{"type": "object", "description": "Unsigned std.Tx with one /vm.m_call message; caller and signatures empty."},
+		"gnokey":     map[string]any{"type": "string", "description": "gnokey command to sign and broadcast with your own key (replace KEYNAME)."},
+		"gnowebLink": map[string]any{"type": "string", "description": "gnoweb page to sign with a wallet."},
+		"note":       map[string]any{"type": "string"},
+	},
 }
 
 func (t Tool) call(ctx context.Context, env *Env, raw json.RawMessage) *sdk.CallToolResult {
@@ -326,7 +353,9 @@ func (t Tool) read(ctx context.Context, env *Env, args []arg) *sdk.CallToolResul
 	if err != nil {
 		var ce *chain.ChainError
 		if errors.As(err, &ce) {
-			return fail("The chain refused the call: " + ce.Error())
+			// The chain's own message (first trace line, no stack, no URL),
+			// labelled and stripped like any chain output.
+			return fail("The chain refused the call. " + untrustedOutput + cards.SanitizeText(ce.Error(), false))
 		}
 		return fail("Chain query failed; try again.")
 	}
@@ -380,6 +409,7 @@ func registerAbout(s *sdk.Server, env *Env) {
 	s.AddTool(&sdk.Tool{
 		Name:        aboutCard,
 		Description: "Trust level, agent card JSON and card URL for this realm, from the Shingle gateway.",
+		Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true},
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false},
 	}, func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
 		v := struct {

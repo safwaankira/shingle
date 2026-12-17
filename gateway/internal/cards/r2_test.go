@@ -162,3 +162,23 @@ func TestServedCardStringsSanitised(t *testing.T) {
 		t.Fatalf("skill name %q", n)
 	}
 }
+
+// R2 finding 9: version segments are skipped when naming an auto card.
+func TestAutoCardNameSkipsVersion(t *testing.T) {
+	for path, want := range map[string]string{
+		"gno.land/r/gnoland/boards2/v0":   "Boards2",
+		"gno.land/r/demo/dice_roller/v12": "Dice Roller",
+		"gno.land/r/gnoland/wugnot":       "Wugnot",
+		"gno.land/r/demo/v1":              "Demo",
+	} {
+		js, err := AutoCard(path, "gnoland-1", DefaultPublicURL, chain.HelpDoc{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c struct{ Name string }
+		_ = json.Unmarshal(js, &c)
+		if c.Name != want {
+			t.Errorf("%s: name %q, want %q", path, c.Name, want)
+		}
+	}
+}

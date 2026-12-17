@@ -73,7 +73,9 @@ func (h *Handler) init() {
 // the SDK's stateless Streamable HTTP handler.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.init()
-	w.Header().Set("Access-Control-Allow-Origin", "*")
+	if preflight(w, r) {
+		return
+	}
 	if !h.limiter.Allow(h.clientIP(r)) {
 		w.Header().Set("Retry-After", "60")
 		writeErr(w, http.StatusTooManyRequests, "rate limit: 60 MCP requests per minute")
@@ -164,6 +166,22 @@ func nameSegment(p string) string {
 }
 
 var versionSeg = regexp.MustCompile(`^v[0-9]+$`)
+
+// preflight sets CORS headers and answers OPTIONS with 204 (same values as
+// the A2A endpoint).
+func preflight(w http.ResponseWriter, r *http.Request) bool {
+	h := w.Header()
+	h.Set("Access-Control-Allow-Origin", "*")
+	h.Set("Access-Control-Expose-Headers", "Mcp-Session-Id, Mcp-Protocol-Version")
+	if r.Method != http.MethodOptions {
+		return false
+	}
+	h.Set("Access-Control-Allow-Methods", "POST, GET, DELETE, OPTIONS")
+	h.Set("Access-Control-Allow-Headers", "Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, A2A-Version, Last-Event-ID")
+	h.Set("Access-Control-Max-Age", "86400")
+	w.WriteHeader(http.StatusNoContent)
+	return true
+}
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
 	w.Header().Set("Content-Type", "application/json")

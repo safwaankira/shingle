@@ -91,3 +91,15 @@ func (s *sliceReader) Read(p []byte) (int, error) {
 	s.b = s.b[n:]
 	return n, nil
 }
+
+// R2 finding 9: statusWriter exposes the underlying writer (Flush etc.).
+func TestStatusWriterUnwrap(t *testing.T) {
+	rec := httptest.NewRecorder()
+	sw := &statusWriter{ResponseWriter: rec, status: 200}
+	if sw.Unwrap() != rec {
+		t.Fatal("Unwrap")
+	}
+	if err := http.NewResponseController(sw).Flush(); err != nil {
+		t.Fatalf("flush through statusWriter: %v", err)
+	}
+}

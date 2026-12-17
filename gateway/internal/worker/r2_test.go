@@ -14,6 +14,7 @@ import (
 
 	"github.com/safwaankira/shingle/gateway/internal/caps"
 	"github.com/safwaankira/shingle/gateway/internal/chain"
+	"github.com/safwaankira/shingle/gateway/internal/signer"
 )
 
 // srcQuery serves n source files of size bytes each, plus a package doc.
@@ -200,5 +201,67 @@ func TestCheckTextRefusals(t *testing.T) {
 	checkText(&errs, "d", "Deposit GNOT and get wrapped tokens at a 1.5 rate.", 300, 200)
 	if len(errs) != 0 {
 		t.Fatalf("plain text refused: %v", errs)
+	}
+}
+
+// R2 finding 8: a task whose input is not a valid realm path is rejected
+// before anything is read from the chain.
+func TestInvalidInputRejectedFirst(t *testing.T) {
+	m := &fakeModel{replies: []string{validBlog}}
+	w, tx, q := setup(t, m, task(4, "https://evil.example/x", StateSubmitted))
+	if err := w.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(tx.calls) != 1 || tx.calls[0].fn != "RejectTask" || tx.calls[0].args[1] != "invalid realm path" || len(q.asked) != 0 || len(m.prompts) != 0 {
+		t.Fatalf("calls %+v asked %v", tx.calls, q.asked)
+	}
+}
+
+// blockingTx blocks ClaimTask until released and records whether the call's
+// context was cancelled.
+type blockingTx struct {
+	fakeTx
+	entered, release chan struct{}
+	ctxErr           error
+}
+
+func (b *blockingTx) Call(ctx context.Context, fn string, args ...string) (signer.Result, error) {
+	if fn == "ClaimTask" && b.entered != nil {
+		close(b.entered)
+		b.entered = nil
+		<-b.release
+		b.ctxErr = ctx.Err()
+	}
+	return b.fakeTx.Call(ctx, fn, args...)
+}
+
+// R2 finding 8: stopping the worker lets the in-flight task finish with a
+// live context, then starts nothing new.
+func TestGracefulStopFinishesInFlight(t *testing.T) {
+	m := &fakeModel{replies: []string{validBlog}}
+	w, _, _ := setup(t, m, task(1, "gno.land/r/gnoland/blog", StateSubmitted), task(2, "gno.land/r/gnoland/blog", StateSubmitted))
+	bt := &blockingTx{fakeTx: fakeTx{fail: map[string]error{}}, entered: make(chan struct{}), release: make(chan struct{})}
+	w.Tx = bt
+	entered := bt.entered
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { w.Run(ctx); close(done) }()
+	<-entered
+	cancel()
+	close(bt.release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return")
+	}
+	if bt.ctxErr != nil {
+		t.Fatalf("in-flight tx saw a cancelled context: %v", bt.ctxErr)
+	}
+	var fns []string
+	for _, c := range bt.calls {
+		fns = append(fns, c.fn+"("+c.args[0]+")")
+	}
+	if strings.Join(fns, " ") != "ClaimTask(1) CompleteDraft(1)" {
+		t.Fatalf("calls %v", fns)
 	}
 }

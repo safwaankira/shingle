@@ -98,7 +98,7 @@ func AutoCard(realmPath, chainID, publicURL string, doc chain.HelpDoc) ([]byte, 
 	}
 
 	card := agentCard{
-		Name:        clean(titleCase(lastSegment(realmPath)), maxName),
+		Name:        clean(titleCase(nameSegment(realmPath)), maxName),
 		Description: "Auto card for " + realmPath + ", built from its exported functions. Not written by the realm's author.",
 		Version:     "0.0.0",
 		SupportedInterfaces: []agentIface{{
@@ -197,6 +197,20 @@ func lastSegment(p string) string {
 		return p[i+1:]
 	}
 	return p
+}
+
+var versionSeg = regexp.MustCompile(`^v[0-9]+$`)
+
+// nameSegment is the last path segment that is not a version (v0, v12...):
+// .../boards2/v0 names "boards2".
+func nameSegment(p string) string {
+	segs := strings.Split(p, "/")
+	for i := len(segs) - 1; i > 0; i-- {
+		if !versionSeg.MatchString(segs[i]) {
+			return segs[i]
+		}
+	}
+	return lastSegment(p)
 }
 
 // titleCase turns "dice_roller" into "Dice Roller".

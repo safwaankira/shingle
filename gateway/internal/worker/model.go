@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/safwaankira/shingle/gateway/internal/chain"
 )
 
 // Providers, in order. Prices are nano-USD per token (= USD per 1M tokens × 1000).
@@ -208,7 +210,7 @@ func (c *ChatClient) call(ctx context.Context, p Provider, system, user string) 
 	req.Header.Set("Authorization", "Bearer "+p.Key)
 	hc := c.HTTP
 	if hc == nil {
-		hc = &http.Client{}
+		hc = chain.NewHTTPClient()
 	}
 	resp, err := hc.Do(req)
 	if err != nil {

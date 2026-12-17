@@ -12,7 +12,9 @@
 //
 //	SHINGLE_OPERATOR_MNEMONIC  operator key; enables draft_card on /a2a (never logged)
 //	SHINGLE_WORKER=1           also run the drafting worker (needs the mnemonic)
-//	SHINGLE_STATE_DIR          caps.json location (default ./state)
+//	SHINGLE_STATE_DIR          caps.json location (default ./state). On Fly this
+//	                           must be a mounted volume (T09 mounts one), or the
+//	                           spending counters reset on every deploy.
 //	SHINGLE_NEARAI_KEY         NEAR AI Cloud key (first model provider)
 //	SHINGLE_DEEPSEEK_KEY       DeepSeek key (fallback)
 //
@@ -22,6 +24,9 @@
 //	SHINGLE_GNOWEB=https://onyx.testnets.gno.land
 //	SHINGLE_CHAIN_ID=onyx-1
 //	SHINGLE_REGISTRY=gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0
+//
+// Shutdown: on SIGTERM or SIGINT the worker stops polling, a task already
+// in flight finishes its tx, the HTTP server drains, and caps are flushed.
 //
 // Local gnodev:
 //
@@ -33,7 +38,9 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/safwaankira/shingle/gateway/internal/a2a"
@@ -69,7 +76,7 @@ func main() {
 		Gnoweb:   env("SHINGLE_GNOWEB", "https://gno.land"),
 		ChainID:  env("SHINGLE_CHAIN_ID", "gnoland-1"),
 		Registry: env("SHINGLE_REGISTRY", "gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0"),
-		HTTP:     &http.Client{},
+		HTTP:     chain.NewHTTPClient(),
 	}
 	res := cards.New(c)
 	res.Log = log
@@ -82,6 +89,13 @@ func main() {
 		TrustFlyClientIP: os.Getenv("FLY_APP_NAME") != "",
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	var (
+		workerDone chan struct{}
+		capsStore  *caps.Caps
+	)
+
 	mnemonic := secret("SHINGLE_OPERATOR_MNEMONIC")
 	nearKey := secret("SHINGLE_NEARAI_KEY")
 	deepseekKey := secret("SHINGLE_DEEPSEEK_KEY")
@@ -91,18 +105,19 @@ func main() {
 			log.Error("caps", "err", err)
 			os.Exit(1)
 		}
-		sg, err := signer.New(c.RPC, c.ChainID, c.Registry, mnemonic, cp, &http.Client{})
+		sg, err := signer.New(c.RPC, c.ChainID, c.Registry, mnemonic, cp, chain.NewHTTPClient())
 		mnemonic = ""
 		if err != nil {
 			log.Error("operator key", "err", err)
 			os.Exit(1)
 		}
+		capsStore = cp
 		log.Info("operator key loaded", "address", sg.Address(), "caps", cp.Snapshot())
 		a2aH.Signer, a2aH.Drafts = sg, cp
 		if os.Getenv("SHINGLE_WORKER") == "1" {
 			w := &worker.Worker{
 				Chain: c, Query: sg, Tx: sg, Registry: c.Registry, Log: log,
-				Model: &worker.ChatClient{Spend: cp, HTTP: &http.Client{}, Log: log, Providers: []worker.Provider{
+				Model: &worker.ChatClient{Spend: cp, HTTP: chain.NewHTTPClient(), Log: log, Providers: []worker.Provider{
 					worker.NearAI(nearKey), worker.DeepSeek(deepseekKey),
 				}},
 			}
@@ -110,7 +125,8 @@ func main() {
 				log.Warn("operator key is not the registry's operator; worker not started", "registryOperator", op, "err", err)
 			} else {
 				log.Info("worker started", "interval", worker.Interval.String())
-				go w.Run(context.Background())
+				workerDone = make(chan struct{})
+				go func() { w.Run(ctx); close(workerDone) }()
 			}
 		}
 	}
@@ -128,8 +144,37 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 	log.Info("listening", "addr", addr, "chainId", c.ChainID, "rpc", c.RPC)
-	if err := hs.ListenAndServe(); err != nil {
+	errc := make(chan error, 1)
+	go func() { errc <- hs.ListenAndServe() }()
+	select {
+	case err := <-errc:
 		log.Error("server stopped", "err", err)
+		flush(log, capsStore)
 		os.Exit(1)
+	case <-ctx.Done():
+	}
+	log.Info("shutting down")
+	if workerDone != nil {
+		select {
+		case <-workerDone:
+		case <-time.After(2 * time.Minute):
+			log.Warn("worker did not stop in time")
+		}
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	if err := hs.Shutdown(sctx); err != nil {
+		log.Warn("http shutdown", "err", err)
+	}
+	flush(log, capsStore)
+	log.Info("stopped")
+}
+
+func flush(log *slog.Logger, cp *caps.Caps) {
+	if cp == nil {
+		return
+	}
+	if err := cp.Flush(); err != nil {
+		log.Error("caps flush failed", "err", err)
 	}
 }

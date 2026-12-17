@@ -218,3 +218,22 @@ func TestLatestHeight(t *testing.T) {
 		t.Fatalf("got %d %v", h, err)
 	}
 }
+
+// R2 finding 8: the gateway's HTTP clients never follow redirects.
+func TestNoRedirects(t *testing.T) {
+	var hit int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { atomic.AddInt32(&hit, 1) }))
+	defer target.Close()
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer redir.Close()
+	for _, c := range []*Client{{RPC: redir.URL, Gnoweb: redir.URL}, {RPC: redir.URL, Gnoweb: redir.URL, HTTP: NewHTTPClient()}} {
+		if _, err := c.HelpJSON(context.Background(), "gno.land/r/a/b"); err == nil {
+			t.Error("redirect followed without error")
+		}
+	}
+	if atomic.LoadInt32(&hit) != 0 {
+		t.Fatal("redirect target reached")
+	}
+}

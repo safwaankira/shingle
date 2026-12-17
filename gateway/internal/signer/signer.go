@@ -120,7 +120,7 @@ func New(rpc, chainID, registry, mnemonic string, budget Budget, hc *http.Client
 		return nil, errors.New("signer: key derivation failed")
 	}
 	if hc == nil {
-		hc = &http.Client{}
+		hc = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}
 	}
 	s := &Signer{RPC: rpc, ChainID: chainID, Registry: registry, HTTP: hc, Budget: budget}
 	s.priv = secp256k1.PrivKeySecp256k1(key)

@@ -113,6 +113,29 @@ type Handler struct {
 	mu      sync.Mutex
 	local   map[string]Task
 	order   []string
+	ctxs    map[uint64]string // draft task id -> caller's contextId
+}
+
+// CORS for the MCP and A2A endpoints.
+const (
+	CORSMethods = "POST, GET, DELETE, OPTIONS"
+	CORSHeaders = "Content-Type, Accept, Mcp-Session-Id, Mcp-Protocol-Version, A2A-Version, Last-Event-ID"
+)
+
+// Preflight sets the CORS headers and answers an OPTIONS preflight with
+// 204 (returning true when it did).
+func Preflight(w http.ResponseWriter, r *http.Request) bool {
+	h := w.Header()
+	h.Set("Access-Control-Allow-Origin", "*")
+	h.Set("Access-Control-Expose-Headers", "Mcp-Session-Id, Mcp-Protocol-Version")
+	if r.Method != http.MethodOptions {
+		return false
+	}
+	h.Set("Access-Control-Allow-Methods", CORSMethods)
+	h.Set("Access-Control-Allow-Headers", CORSHeaders)
+	h.Set("Access-Control-Max-Age", "86400")
+	w.WriteHeader(http.StatusNoContent)
+	return true
 }
 
 // ---- wire types ----
@@ -187,7 +210,9 @@ func (h *Handler) init() {
 // ServeHTTP handles one JSON-RPC request (no batches).
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.init()
-	w.Header().Set("Access-Control-Allow-Origin", "*")
+	if Preflight(w, r) {
+		return
+	}
 	realm := strings.TrimPrefix(r.URL.Path, "/a2a/")
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
@@ -213,6 +238,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var req rpcRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, MaxBody))
 	if err := dec.Decode(&req); err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			writeHTTP(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body over 64 KB"})
+			return
+		}
 		h.reply(w, nil, nil, &rpcError{CodeParse, "parse error"})
 		return
 	}
@@ -307,7 +337,8 @@ func (h *Handler) sendMessage(ctx context.Context, r *http.Request, realm string
 	if err != nil {
 		return nil, &rpcError{CodeInternal, "card unusable"}
 	}
-	ctxID := p.Message.ContextID
+	callerCtx := clip(p.Message.ContextID, 128)
+	ctxID := callerCtx
 	if ctxID == "" {
 		ctxID = newID()
 	}
@@ -342,7 +373,7 @@ func (h *Handler) sendMessage(ctx context.Context, r *http.Request, realm string
 		if realm != h.Registry || tool.Function != draftFunction {
 			return nil, &rpcError{CodeUnsupportedOp, "skill " + tool.Name + " is not served by this gateway"}
 		}
-		return h.draft(ctx, r, ctxID, args)
+		return h.draft(ctx, r, callerCtx, args)
 	}
 	return h.runTool(ctx, realm, card, *tool, ctxID, args)
 }
@@ -448,9 +479,13 @@ func (h *Handler) draft(ctx context.Context, r *http.Request, ctxID string, args
 	h.Log.Info("draft requested", "task", id, "realm", a.RealmPath, "hash", res.Hash)
 	t, found, err := h.chainTask(ctx, id)
 	if err != nil || !found {
-		t = Task{ID: strconv.FormatUint(id, 10), ContextID: contextFor(id), Status: Status{State: "TASK_STATE_SUBMITTED"},
+		t = Task{ID: strconv.FormatUint(id, 10), Status: Status{State: "TASK_STATE_SUBMITTED"},
 			Metadata: map[string]any{"skill": worker.DraftCardSkill, "realmPath": a.RealmPath, "registry": h.Registry}}
 	}
+	if ctxID != "" {
+		h.rememberCtx(id, ctxID)
+	}
+	t.ContextID = h.contextFor(id)
 	t.Metadata["txHash"] = res.Hash
 	return map[string]any{"task": t}, nil
 }
@@ -586,10 +621,15 @@ func (h *Handler) listTasks(ctx context.Context, realm string, raw json.RawMessa
 	if p.Status != "" && !knownStates[p.Status] {
 		return nil, &rpcError{CodeInvalidParams, "bad status filter"}
 	}
-	ts, err := worker.ListTasks(ctx, h.Chain, h.Registry, offset, p.PageSize)
+	// One extra row tells whether another page exists.
+	ts, err := worker.ListTasks(ctx, h.Chain, h.Registry, offset, p.PageSize+1)
 	if err != nil {
 		h.Log.Warn("list tasks failed", "err", err)
 		return nil, &rpcError{CodeInternal, "chain query failed"}
+	}
+	more := len(ts) > p.PageSize
+	if more {
+		ts = ts[:p.PageSize]
 	}
 	out := make([]Task, 0, len(ts))
 	for _, ct := range ts {
@@ -599,17 +639,18 @@ func (h *Handler) listTasks(ctx context.Context, realm string, raw json.RawMessa
 		}
 	}
 	next := ""
-	if len(ts) == p.PageSize {
+	if more {
 		next = strconv.Itoa(offset + len(ts))
 	}
 	res := map[string]any{"tasks": out, "nextPageToken": next, "pageSize": p.PageSize}
-	if total, ok := h.totalTasks(ctx); ok {
+	if total, ok := h.totalTasks(ctx, p.Status); ok {
 		res["totalSize"] = total
 	}
 	return res, nil
 }
 
-func (h *Handler) totalTasks(ctx context.Context) (int, bool) {
+// totalTasks is the registry's task count, for one state when status is set.
+func (h *Handler) totalTasks(ctx context.Context, status string) (int, bool) {
 	out, err := h.Chain.QEval(ctx, h.Registry, "Stats()")
 	if err != nil {
 		return 0, false
@@ -623,6 +664,9 @@ func (h *Handler) totalTasks(ctx context.Context) (int, bool) {
 	}
 	if json.Unmarshal([]byte(s), &st) != nil {
 		return 0, false
+	}
+	if status != "" {
+		return st.Tasks[status], true
 	}
 	n := 0
 	for _, c := range st.Tasks {
@@ -665,7 +709,7 @@ func (h *Handler) toA2A(ctx context.Context, ct worker.Task) Task {
 	if !knownStates[state] {
 		state = "TASK_STATE_UNSPECIFIED"
 	}
-	t := Task{ID: id, ContextID: contextFor(ct.ID), Status: Status{State: state},
+	t := Task{ID: id, ContextID: h.contextFor(ct.ID), Status: Status{State: state},
 		Metadata: map[string]any{
 			"skill": ct.Skill, "realmPath": ct.Input, "registry": h.Registry,
 			"chainId": h.Chain.ChainID, "createdHeight": ct.CreatedHeight, "updatedHeight": ct.UpdatedHeight,
@@ -675,15 +719,44 @@ func (h *Handler) toA2A(ctx context.Context, ct worker.Task) Task {
 	}
 	if state == stateCompleted && ct.Skill == worker.DraftCardSkill {
 		cardURL := strings.TrimRight(h.PublicURL, "/") + "/card/" + ct.Input
+		trust := "UNKNOWN"
+		if c, err := h.Resolver.Resolve(ctx, ct.Input); err == nil {
+			trust = c.Trust
+		}
 		t.Artifacts = []Artifact{{ArtifactID: artifactDraftRequest, Name: artifactDraftRequest, Parts: []Part{
-			{Data: map[string]any{"realmPath": ct.Input, "cardUrl": cardURL, "trust": "DRAFT"}, MediaType: "application/json"},
+			{Data: map[string]any{"realmPath": ct.Input, "cardUrl": cardURL, "trust": trust}, MediaType: "application/json"},
 			{Text: "Community draft card stored for " + ct.Input + ": " + cardURL},
 		}}}
 	}
 	return t
 }
 
-func contextFor(id uint64) string { return "shingle-draft-" + strconv.FormatUint(id, 10) }
+// contextFor is the caller's contextId for a draft task this gateway sent
+// (kept in memory), else a stable one derived from the id.
+func (h *Handler) contextFor(id uint64) string {
+	h.mu.Lock()
+	c, ok := h.ctxs[id]
+	h.mu.Unlock()
+	if ok {
+		return c
+	}
+	return "shingle-draft-" + strconv.FormatUint(id, 10)
+}
+
+func (h *Handler) rememberCtx(id uint64, c string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.ctxs == nil {
+		h.ctxs = map[uint64]string{}
+	}
+	if len(h.ctxs) >= maxLocal {
+		for k := range h.ctxs {
+			delete(h.ctxs, k)
+			break
+		}
+	}
+	h.ctxs[id] = c
+}
 
 // ---- helpers ----
 
