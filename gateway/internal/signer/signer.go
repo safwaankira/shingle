@@ -59,9 +59,9 @@ func (e notSentError) Unwrap() []error { return []error{ErrNotSent, e.err} }
 var ErrNotAllowed = errors.New("signer: call not allowed")
 
 const (
-	simulateGas   = 50_000_000 // gas wanted for the simulation pass only (mainnet CompleteDraft used 10.0M; sim fee ≈ 0.05 GNOT)
-	simMaxDeposit = 3_000_000  // simulation max deposit never above 3 GNOT
-	gasMarginNum  = 13         // gas wanted = simulated gas used × 1.3
+	simulateGas   = 150_000_000 // simulation pass only: mainnet CompleteDraft ≈ 15M + 15k/spec byte (wugnot 974 B: 30.0M), 4096 B ≈ 77M; sim fee ≈ 0.15 GNOT
+	simMaxDeposit = 3_000_000   // simulation max deposit never above 3 GNOT
+	gasMarginNum  = 13          // gas wanted = simulated gas used × 1.3
 	gasMarginDen  = 10
 	feeMultiplier = 2     // fee = live gas price × 2
 	depositSlack  = 10000 // ugnot added to the simulated deposit (0.01 GNOT)

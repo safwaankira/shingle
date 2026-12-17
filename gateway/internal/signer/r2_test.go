@@ -18,10 +18,10 @@ func TestPreSimCapBlock(t *testing.T) {
 	}
 }
 
-// R2 finding 1: the simulation tx is bounded: gas 50M (T09: was 10M), max deposit = the
+// R2 finding 1: the simulation tx is bounded: gas 150M (T09: was 10M), max deposit = the
 // remaining daily GNOT budget less the sim fee (R3), never more than 3 GNOT.
 func TestSimulationTxBounded(t *testing.T) {
-	for _, tc := range []struct{ remaining, want int64 }{{10_000_000, 3_000_000}, {1_200_000, 1_200_000 - 50_000}} {
+	for _, tc := range []struct{ remaining, want int64 }{{10_000_000, 3_000_000}, {1_200_000, 1_200_000 - 150_000}} {
 		s, f, b := newTest(t)
 		b.remaining = tc.remaining
 		if _, err := s.Call(context.Background(), "ClaimTask", "1"); err != nil {
@@ -31,7 +31,7 @@ func TestSimulationTxBounded(t *testing.T) {
 			t.Fatalf("sims = %d", len(f.sims))
 		}
 		sim := f.sims[0]
-		if sim.Fee.GasWanted != 50_000_000 {
+		if sim.Fee.GasWanted != 150_000_000 {
 			t.Fatalf("sim gas %d", sim.Fee.GasWanted)
 		}
 		if got := sim.Msg.MaxDeposit.AmountOf("ugnot"); got != tc.want {

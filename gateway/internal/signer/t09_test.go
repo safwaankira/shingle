@@ -7,12 +7,14 @@ import (
 	"github.com/safwaankira/shingle/gateway/internal/signer/vmmsg"
 )
 
-// T09: mainnet CompleteDraft for r/gnoland/wugnot used 10,000,578 gas, past
-// the old 10M simulation limit. The simulation pass now has room to spare;
-// the broadcast tx still uses simulated gas × 1.3.
+// T09: mainnet CompleteDraft costs ≈ 15M gas + 15k per spec byte (wugnot,
+// 974 B: 30.0M; blog, 801 B: 27.4M; gov/dao, ~2.9 KB: over 50M), so a
+// 4096-byte spec needs ≈ 77M. The simulation pass has ~2× that room; the
+// broadcast tx still uses simulated gas × 1.3.
 func TestSimulationGasRoom(t *testing.T) {
-	if simulateGas < 30_000_000 {
-		t.Fatalf("simulateGas %d: mainnet drafts need more than 10M", simulateGas)
+	const worst = 15_000_000 + 15_000*4096
+	if simulateGas < 2*worst-10_000_000 {
+		t.Fatalf("simulateGas %d: a 4096-byte spec needs about %d", simulateGas, worst)
 	}
 	s, f, _ := newTest(t)
 	var gas []int64
