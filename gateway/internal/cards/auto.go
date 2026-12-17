@@ -122,6 +122,11 @@ func AutoCard(realmPath, chainID, publicURL string, doc chain.HelpDoc) ([]byte, 
 
 	seen := map[string]bool{}
 	for _, f := range shown {
+		// A card holds at most maxSkills skills (the package's cap, checked
+		// again in sanitizeCard): larger realms list their first 32.
+		if len(card.Skills) == maxSkills {
+			break
+		}
 		fname := clean(f.Name, maxName)
 		if fname == "" {
 			continue

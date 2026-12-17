@@ -1,0 +1,7 @@
+state/
+.env*
+web/screens/
+*.test
+gateway
+fly.toml
+Dockerfile
