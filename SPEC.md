@@ -122,6 +122,8 @@ Flows:
 - 2026-12-16 — R1-fix2 + T04 — testnet onyx-1 live: p/shingle/v0 (2.43 GNOT deposit), r/shingle/v0 (7.48), barkeep/v0 (2.59); demo order + manual draft task for wugnot (deployments/onyx-1.json). Mainnet budget ≈ 12.5 GNOT code + ~0.8/draft.
 - 2026-12-17 — Mainnet: Fly app name shingle-tavern reserved; p/shingle/v0 live; r/shingle/v0 submitted, waiting for gpao (~1 h each); barkeep next. Mainnet wallet started at 48.9 GNOT.
 - 2026-12-17 — T06 round 1 — score 9.0 — MCP endpoint per realm (go-sdk v1.9.1), no signing/broadcast code at all, live `claude -p` on onyx-1 read Barkeep's menu and returned an unsigned Order tx + gnokey command + gnoweb link.
+- 2026-12-17 — Mainnet: r/shingle/v0 live (height 2337818); barkeep not yet sent (deploy job ended early) → T07-fix.
+- 2026-12-17 — T07 round 1 — score 8.5 — A2A + signer (tm2 direct, 11.5 MB binary, strict 5-func allow-list) + worker + persisted caps; live onyx-1 draft of r/gnoland/blog COMPLETED in 36 s, 11 skills all valid; NEAR AI Cloud gemini-2.5-flash-lite $0.000834; 1.44 GNOT per draft. Fixes: drop Admin/Mod funcs in code, GNOT cap 10/day, stale WORKING recovery, chain error messages.
 
 ## Open questions for the user
 - Mainnet GNOT: ~20 GNOT to g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9.
