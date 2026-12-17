@@ -16,7 +16,7 @@ Paste any mainnet realm path at shingle-tavern.fly.dev. Its card appears as a pa
 
 Most mainnet realms ship with empty doc comments, so the registry realm also serves as an A2A service. An agent asks for a card, and the task runs through the 8 A2A states on chain. A worker reads the realm's source, drafts plain descriptions with a model and posts the draft on chain. Only the address in the realm path can approve it. Realms can also publish their own card in 15 lines by importing the package.
 
-On mainnet: 3 packages and 3 drafted cards (wugnot, blog, gov/dao). 133 Gno and 206 Go tests. Spending caps are enforced in code.
+On mainnet: 3 packages and 3 drafted cards (wugnot, blog, gov/dao). 133 Gno and 212 Go tests. Spending caps are enforced in code.
 
 ## Testnet (onyx-1)
 - gnoweb: https://onyx.testnets.gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0
@@ -37,7 +37,7 @@ Yes. Everything in the repo was built during the event, after the tag `event-sta
 https://github.com/safwaankira/shingle
 
 ## Demo video
-`video/shingle-demo.mp4` in the repo (2:02, 1080p, readable on mute). The coordinator adds the hosted link.
+video/shingle-demo.mp4 in the repo (hosted link added at filing)
 
 ## Tags
 gno, gnoland, a2a, mcp, ai-agents, claude, agent-card, developer-tools, infrastructure

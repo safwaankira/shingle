@@ -4,6 +4,8 @@ Shingle lets any Gno.land realm hang out a sign: a standard A2A v1.0 agent card 
 
 ![A Shingle sign: the realm's card painted as a hanging tavern sign](gateway/web/og.png)
 
+Live on gnoland-1: 3 packages, 3 realm cards drafted on chain (wugnot had 0 of 9 functions documented), 133 Gno + 212 Go tests, about $0.001 of model cost per card.
+
 **Live**
 
 | What | Link |
@@ -14,7 +16,7 @@ Shingle lets any Gno.land realm hang out a sign: a standard A2A v1.0 agent card 
 | Barkeep example realm (mainnet) | https://gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/barkeep/v0 |
 | A drafted card on chain (wugnot) | https://gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0:r/gnoland/wugnot |
 | On-chain task board | https://gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0:tasks |
-| Demo video (2:02, readable on mute) | [video/shingle-demo.mp4](video/shingle-demo.mp4) |
+| Demo video (2:09, 1080p, readable on mute) | [video/shingle-demo.mp4](video/shingle-demo.mp4) |
 
 ## Try it in 10 seconds
 
@@ -41,7 +43,7 @@ flowchart TD
   P["p/.../shingle/v0<br/>(package)"] -. imported by .-> B["Barkeep realm<br/>renders :agent-card"]
   B --> G
   REG["r/.../shingle/v0<br/>registry: drafts, approvals,<br/>A2A task book"] --> G
-  G["Gateway on Fly<br/>/card · /mcp · /a2a · /sign.svg"] --> C["Claude Code / Desktop<br/>or any A2A agent"]
+  G["Gateway on Fly<br/>/card · /mcp · /a2a · /sign/{realm}.svg"] --> C["Claude Code / Desktop<br/>or any A2A agent"]
   C -->|"draft_card (A2A)"| G
   G -->|"operator key: RequestDraft,<br/>ClaimTask, CompleteDraft"| REG
   C -.->|"write tools return an unsigned tx<br/>a human signs it"| H["Human + wallet / gnokey"]
@@ -74,6 +76,18 @@ Go paths are relative to `gateway/internal/` and Gno paths to `gno/`. Tx links p
 | Payable writes carry coins (wugnot `Deposit`) | `deposit` takes `send` | `mcp/payable.go` | `TestPayableFuncs` | gnokey `-send '1000000ugnot'` |
 | Deposits and gas on mainnet | [drafts log](deployments/gnoland-1-drafts.json) | `deployments/` | — | 4.78 GNOT, 5 tasks (3 done, 2 failed) |
 
+**Where the rules live** (links pin line ranges on `main`):
+
+| Rule | Code |
+| --- | --- |
+| Card JSON (A2A v1.0 AgentCard, fixed key order) | [`gno/p/shingle/v0/card.gno#L205-L273`](https://github.com/safwaankira/shingle/blob/main/gno/p/shingle/v0/card.gno#L205-L273) |
+| Card size caps | [`gno/p/shingle/v0/card.gno#L22-L44`](https://github.com/safwaankira/shingle/blob/main/gno/p/shingle/v0/card.gno#L22-L44) |
+| Task transitions (8 states, terminal states have no way out) | [`gno/p/shingle/v0/tasks.gno#L77-L90`](https://github.com/safwaankira/shingle/blob/main/gno/p/shingle/v0/tasks.gno#L77-L90) |
+| Approval: only the address in the realm path | [`gno/r/shingle/v0/shingle.gno#L306-L322`](https://github.com/safwaankira/shingle/blob/main/gno/r/shingle/v0/shingle.gno#L306-L322), [`#L354-L364`](https://github.com/safwaankira/shingle/blob/main/gno/r/shingle/v0/shingle.gno#L354-L364) |
+| Registry caps (5 drafts and 60 operator writes per UTC day) | [`gno/r/shingle/v0/shingle.gno#L23-L43`](https://github.com/safwaankira/shingle/blob/main/gno/r/shingle/v0/shingle.gno#L23-L43), checked at [`#L212-L214`](https://github.com/safwaankira/shingle/blob/main/gno/r/shingle/v0/shingle.gno#L212-L214) |
+| Signer allow-list (5 functions, registry path only) | [`gateway/internal/signer/signer.go#L39-L46`](https://github.com/safwaankira/shingle/blob/main/gateway/internal/signer/signer.go#L39-L46), enforced at [`#L150-L156`](https://github.com/safwaankira/shingle/blob/main/gateway/internal/signer/signer.go#L150-L156) |
+| Worker validation of model output against the realm's real functions | [`gateway/internal/worker/worker.go#L572-L662`](https://github.com/safwaankira/shingle/blob/main/gateway/internal/worker/worker.go#L572-L662) |
+
 ¹ Check it yourself in `gateway/`: `go list -deps ./internal/mcp ./internal/txbuild | grep signer` prints nothing, and `grep -rl secp256k1 --include='*.go' .` lists only `internal/signer/signer.go`.
 
 **Two failed drafts, stated plainly.** Mainnet tasks 1 (wugnot) and 4 (gov/dao) ended FAILED. The gateway simulates every tx before signing it, and the simulation gas limit was too low for `CompleteDraft` on mainnet: 10M, when wugnot needed about 30M, and then 50M, when gov/dao needed about 74M. The fix raised it to 150M (commits `d236998` and `1324083`). Tasks 2 and 5 then completed for the same realms. The failed tasks are still on the board with their reasons: [task 1 FailTask](https://rpc.gno.land/tx?hash=0x2176CFDBD45B2987F57638628E17A034213A84EB3D463E3A5AF4F2489E4B01E7), [task 4 FailTask](https://rpc.gno.land/tx?hash=0x0E239DEF168742387BF8139771630B9DA07AE1081DEE1A0BE24EC19F6057FEC8).
@@ -82,14 +96,13 @@ Go paths are relative to `gateway/internal/` and Gno paths to `gno/`. Tx links p
 
 | Measure | Value | Source |
 | --- | --- | --- |
-| Tests | 133 Gno tests (incl. 19 filetests) + 206 Go tests, all passing | `gno test ./... -v`, `go test ./... -v` (17 Dec) |
+| Tests | 133 Gno tests (incl. 19 filetests) + 212 Go tests, all passing | top-level `--- PASS` lines in `gno test ./... -v` and `go test -count=1 ./... -v` (17 Dec) |
 | Draft latency, RequestDraft block → CompleteDraft block | 35.3 s (wugnot), 37.3 s (blog), 32.6 s (gov/dao) | block times at the heights in `deployments/gnoland-1-drafts.json` |
 | Model cost per completed draft | $0.00054 / $0.00050 / $0.00165 (NEAR AI Cloud, gemini-2.5-flash-lite) | drafts json |
 | Model cost, all 5 mainnet tasks including retries | $0.0070 of the $1.00 lifetime cap | drafts json |
 | GNOT per completed draft (fees + storage deposit, 3 txs) | 1.04 / 1.30 / 1.65 GNOT | operator balance before and after |
-| Card latency at the gateway (T08) | cached 15–27 ms; uncached 0.85–1.9 s | T08 measurement |
-| Card latency from a laptop in India to Fly `sin`, repeat requests | 0.66–0.72 s (mostly network round trip) | 17 Dec, `/card/...` × 3 per realm |
-| Registry `Render` gas, before → after the R1 fixes | home page 9.3M → 1.3M; `:agent-card` 30.7M → 0.33M | `z_gas_home_filetest.gno`, `z_gas_card_filetest.gno` |
+| `/card/gno.land/r/gnoland/wugnot` from the author's laptop, 10 runs | new connection (TCP + TLS): median 1.72 s; reused connection: median 0.69 s | [`scripts/bench.sh`](scripts/bench.sh) → [`docs/bench.txt`](docs/bench.txt) (17 Dec) |
+| Registry `Render` gas, empty registry | home page 1,337,414; `:agent-card` 330,720 | golden values in [`z_gas_home_filetest.gno`](gno/r/shingle/v0/z_gas_home_filetest.gno), [`z_gas_card_filetest.gno`](gno/r/shingle/v0/z_gas_card_filetest.gno) |
 
 **Baseline.** Without Shingle, an agent that reads `$help&json` for wugnot gets this, and nothing more:
 
@@ -193,7 +206,7 @@ Three external review rounds (OpenBot Teammate), each followed by fixes with tes
 
 | Round | Scope | Score | What was fixed |
 | --- | --- | --- | --- |
-| R1 | Gno package and realms, before any deploy | trust 6 → 8 | The operator could lock out the deployer; U+2028/2029 escaping in JSON; link/image injection in signs; uncapped fields that could drain the deposit. Gas for `Render` was cut 7–93×. |
+| R1 | Gno package and realms, before any deploy | trust 6 → 8 | The operator could lock out the deployer; U+2028/2029 escaping in JSON; link/image injection in signs; uncapped fields that could drain the deposit. `Render` gas is now pinned by two gas filetests. |
 | R2 | Gateway, worker, caps | safety 5 → 7 | A pre-cap simulation tx was signed with a 100 GNOT max deposit; fake realms could drain the draft slots; limiter DoS and an IPv6 bypass; unlimited GET amplification; a concurrent draft race; healthz poisoning. |
 | R3 | Finished entry | safety 8; design pass (impact 8, theme 9) | A stale resolver cache let a repeat draft skip the 7-day gate; three small UI fixes. |
 
