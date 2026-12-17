@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shingle: hang out your shingle</title>
+<meta name="description" content="Paste a Gno realm path. See the agent card it serves, and add it to Claude Code or Claude Desktop.">
+<meta property="og:title" content="Shingle: hang out your shingle">
+<meta property="og:description" content="Every Gno realm can tell agents what it serves.">
+<meta property="og:image" content="{{origin}}/assets/og.png?v={{v}}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#14100C">
+<link rel="icon" href="/assets/favicon.svg?v={{v}}" type="image/svg+xml">
+<link rel="preload" href="/assets/fonts/IMFellEnglishSC-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/assets/fonts/Kalam-Regular.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/assets/style.css?v={{v}}">
+<script src="/assets/app.js?v={{v}}" defer></script>
+</head>
+<body>
+<main>
+  <header class="intro">
+    <p class="mark">Shingle</p>
+    <h1>Every Gno realm can tell agents what it serves.</h1>
+  </header>
+
+  <form id="ask" class="ask" autocomplete="off" novalidate>
+    <label for="realm" class="sr">Realm path</label>
+    <input id="realm" name="r" type="text" inputmode="url" spellcheck="false" autocapitalize="off"
+           placeholder="gno.land/r/gnoland/wugnot" aria-describedby="err">
+    <button type="submit">Read the sign</button>
+  </form>
+  <ul class="chips" aria-label="Example realms">
+    <li><button type="button" data-r="gno.land/r/gnoland/wugnot">gno.land/r/gnoland/wugnot</button></li>
+    <li><button type="button" data-r="gno.land/r/gnoland/blog">gno.land/r/gnoland/blog</button></li>
+    <li><button type="button" data-r="gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/barkeep/v0">gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/barkeep/v0</button></li>
+    <li><button type="button" data-r="gno.land/r/gov/dao">gno.land/r/gov/dao</button></li>
+  </ul>
+  <p id="err" class="err" role="alert" hidden></p>
+
+  <section id="result" class="result" hidden aria-live="polite">
+    <div class="bracket" aria-hidden="true"></div>
+    <div id="sign" class="sign" aria-hidden="true"></div>
+
+    <div class="trust">
+      <button type="button" id="trust" class="seal" aria-describedby="trust-tip"></button>
+      <p id="trust-tip" role="tooltip" class="tip"></p>
+    </div>
+
+    <p class="promise">Agents read for free. Anything that changes state comes back unsigned, and you sign it.</p>
+
+    <div class="install">
+      <button type="button" id="add-code" class="primary">Add to Claude Code</button>
+      <button type="button" id="add-desktop" aria-expanded="false" aria-controls="desktop">Add to Claude Desktop</button>
+    </div>
+    <pre class="cmd"><code id="cmd"></code></pre>
+
+    <div id="desktop" class="desktop" hidden>
+      <ol>
+        <li>Open <b>Connectors</b> (claude.ai/customize/connectors), click <b>+ Add</b>, then <b>Add custom connector</b></li>
+        <li>Paste this URL: <code id="mcp-url"></code> <button type="button" id="copy-url" class="small">Copy URL</button></li>
+        <li>Ask Claude: what can this realm do?</li>
+      </ol>
+    </div>
+
+    <details class="menu">
+      <summary id="menu-sum">Skills</summary>
+      <ul id="menu"></ul>
+    </details>
+
+    <p class="links"><a id="a2a-link" href="#">A2A card</a> <a id="raw-link" href="#">Raw JSON</a></p>
+  </section>
+</main>
+<footer>
+  <a href="https://github.com/safwaankira/shingle">Built for Gnome Tavern on Gno.land · open source</a>
+</footer>
+</body>
+</html>

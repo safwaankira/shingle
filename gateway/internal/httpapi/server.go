@@ -4,6 +4,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -28,6 +29,7 @@ type Server struct {
 	Chain    *chain.Client
 	Resolver *cards.Resolver
 	Log      *slog.Logger
+	Web      fs.FS        // install page files (index.html, assets); nil = no page
 	MCP      http.Handler // serves /mcp/{realm...}; nil = not mounted
 	A2A      http.Handler // serves /a2a/{realm...}; nil = not mounted
 	// TrustFlyClientIP keys the GET limiter on Fly-Client-IP (on Fly only).
@@ -36,6 +38,7 @@ type Server struct {
 
 	once   sync.Once
 	getLim *ratelimit.Limiter
+	web    *webAssets
 	hmu    sync.Mutex
 	health healthCache
 }
@@ -56,8 +59,23 @@ func (s *Server) now() time.Time {
 
 // Handler returns the routed, logged handler.
 func (s *Server) Handler() http.Handler {
-	s.once.Do(func() { s.getLim = &ratelimit.Limiter{PerMin: GetPerMin, Now: s.now} })
+	s.once.Do(func() {
+		s.getLim = &ratelimit.Limiter{PerMin: GetPerMin, Now: s.now}
+		if s.Web != nil {
+			wa, err := newWebAssets(s.Web)
+			if err != nil {
+				s.Log.Error("install page unavailable", "err", err)
+			} else {
+				s.web = wa
+			}
+		}
+	})
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /sign/{realm...}", s.getSign)
+	if s.web != nil {
+		mux.HandleFunc("GET /{$}", s.getIndex)
+		mux.HandleFunc("GET /assets/{file...}", s.getAsset)
+	}
 	mux.HandleFunc("GET /card/{realm...}", s.getCard)
 	mux.HandleFunc("GET /r/{rest...}", s.getWellKnownUnder)
 	mux.HandleFunc("GET "+wellKnown, s.getWellKnownQuery)

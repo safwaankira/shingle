@@ -35,6 +35,8 @@ package main
 
 import (
 	"context"
+	"embed"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -52,6 +54,11 @@ import (
 	"github.com/safwaankira/shingle/gateway/internal/signer"
 	"github.com/safwaankira/shingle/gateway/internal/worker"
 )
+
+// webFiles is the install page (gateway/web, without screens/).
+//
+//go:embed web/index.html web/app.js web/style.css web/og.png web/favicon.svg web/fonts
+var webFiles embed.FS
 
 // secret reads and clears an env var so child processes never see it.
 func secret(k string) string {
@@ -131,7 +138,12 @@ func main() {
 		}
 	}
 
-	srv := &httpapi.Server{Chain: c, Resolver: res, Log: log, MCP: mcpH, A2A: a2aH,
+	webFS, err := fs.Sub(webFiles, "web")
+	if err != nil {
+		log.Error("web files", "err", err)
+		os.Exit(1)
+	}
+	srv := &httpapi.Server{Chain: c, Resolver: res, Log: log, MCP: mcpH, A2A: a2aH, Web: webFS,
 		TrustFlyClientIP: os.Getenv("FLY_APP_NAME") != ""}
 
 	addr := ":" + env("PORT", "8080")
