@@ -87,12 +87,13 @@ func main() {
 	}
 	res := cards.New(c)
 	res.Log = log
+	payable := &mcp.PayableIndex{Source: c}
 	mcpH := &mcp.Handler{
-		Chain: c, Resolver: res, PublicURL: res.PublicURL, Log: log,
+		Chain: c, Resolver: res, PublicURL: res.PublicURL, Log: log, Payable: payable,
 		TrustFlyClientIP: os.Getenv("FLY_APP_NAME") != "",
 	}
 	a2aH := &a2a.Handler{
-		Chain: c, Resolver: res, PublicURL: res.PublicURL, Registry: c.Registry, Log: log,
+		Chain: c, Resolver: res, PublicURL: res.PublicURL, Registry: c.Registry, Log: log, Payable: payable,
 		TrustFlyClientIP: os.Getenv("FLY_APP_NAME") != "",
 	}
 

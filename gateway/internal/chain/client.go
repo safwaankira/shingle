@@ -113,6 +113,12 @@ func (c *Client) QEval(ctx context.Context, pkgPath, expr string) (string, error
 	return c.abciQuery(ctx, "vm/qeval", pkgPath+"."+expr)
 }
 
+// QFile returns a package's file list (newline-separated) when path is the
+// package path, or one file's source when it is "<pkg>/<file>" (vm/qfile).
+func (c *Client) QFile(ctx context.Context, path string) (string, error) {
+	return c.abciQuery(ctx, "vm/qfile", path)
+}
+
 // PkgStatus returns a package's status from vm/qpkgmeta_json: "live",
 // "inert" (submitted, waiting for approval), "absent", ...
 func (c *Client) PkgStatus(ctx context.Context, pkgPath string) (string, error) {

@@ -20,6 +20,7 @@ import (
 	"github.com/safwaankira/shingle/gateway/internal/cards"
 	"github.com/safwaankira/shingle/gateway/internal/chain"
 	"github.com/safwaankira/shingle/gateway/internal/httpapi"
+	"github.com/safwaankira/shingle/gateway/internal/mcp"
 	"github.com/safwaankira/shingle/gateway/internal/signer"
 )
 
@@ -438,5 +439,44 @@ func TestProtocolErrors(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != 400 {
 		t.Fatalf("bad path status %d", resp.StatusCode)
+	}
+}
+
+// payableSource: Deposit reads OriginSend, Transfer doesn't.
+type payableSource struct{}
+
+func (payableSource) QFile(_ context.Context, path string) (string, error) {
+	switch path {
+	case wugnot:
+		return "wugnot.gno", nil
+	case wugnot + "/wugnot.gno":
+		return "package wugnot\nfunc Deposit(cur realm) { _ = unsafe.OriginSend() }\nfunc Transfer(cur realm, to address, amount int64) {}\n", nil
+	}
+	return "", errors.New("not found")
+}
+
+func TestSendMessageWriteWithSend(t *testing.T) {
+	sg := &fakeSigner{}
+	gw, _, h := newGatewayH(t, sg)
+	h.Payable = &mcp.PayableIndex{Source: payableSource{}}
+	task := sendTask(t, rpcCall(t, gw, wugnot, "SendMessage", dataMsg("deposit", map[string]any{"send": "1000000ugnot"})))
+	if task.Status.State != "TASK_STATE_COMPLETED" || len(task.Artifacts) != 1 {
+		t.Fatalf("task %+v", task)
+	}
+	b, _ := json.Marshal(task.Artifacts[0].Parts[0].Data)
+	for _, want := range []string{`"send":"1000000ugnot"`, `-send '1000000ugnot'`, `.send=1000000ugnot`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("artifact lacks %s: %s", want, b)
+		}
+	}
+	// Transfer doesn't read coins: send is refused.
+	r := rpcCall(t, gw, wugnot, "SendMessage", dataMsg("transfer", map[string]any{"to": "g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9", "amount": 5, "send": 5}))
+	if r.Error == nil {
+		if tk := sendTask(t, r); tk.Status.State != "TASK_STATE_FAILED" {
+			t.Errorf("send on transfer accepted: %+v", tk)
+		}
+	}
+	if len(sg.calls) != 0 {
+		t.Fatal("write skill touched the signer")
 	}
 }

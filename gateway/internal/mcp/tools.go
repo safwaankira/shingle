@@ -83,7 +83,15 @@ type Tool struct {
 	Kind        string // read | write
 	Operator    bool
 	Params      []param
+	// Send: the tool takes an optional `send` argument (ugnot attached to
+	// the call). Payable: the realm source shows the function reads it.
+	Send    bool
+	Payable bool
 }
+
+const sendArg = "send"
+
+var sendText = regexp.MustCompile(`^[0-9]{1,19}(ugnot)?$`)
 
 // Env is what tool handlers need at call time.
 type Env struct {
@@ -161,6 +169,18 @@ func (t Tool) InputSchema() map[string]any {
 		props[p.Name] = paramSchema(p.Type)
 		req = append(req, p.Name)
 	}
+	if t.Send {
+		d := "Optional ugnot to send with the call, only if the function expects coins"
+		if t.Payable {
+			d = "ugnot to send with the call (this function reads the coins sent)"
+		}
+		props[sendArg] = map[string]any{
+			"type":        []string{"integer", "string"},
+			"minimum":     0,
+			"pattern":     sendText.String(),
+			"description": d + `: an integer such as 1000000, or "1000000ugnot". 1 GNOT = 1000000 ugnot.`,
+		}
+	}
 	return map[string]any{
 		"type": "object", "properties": props, "required": req,
 		"additionalProperties": false,
@@ -227,12 +247,12 @@ func (t Tool) call(ctx context.Context, env *Env, raw json.RawMessage) *sdk.Call
 	if t.Operator {
 		return text(operatorReply)
 	}
-	args, err := t.decodeArgs(raw)
+	args, send, err := t.decodeArgs(raw)
 	if err != nil {
 		return fail(err.Error())
 	}
 	if t.Kind == "write" {
-		return t.write(env, args)
+		return t.write(env, args, send)
 	}
 	return t.read(ctx, env, args)
 }
@@ -244,33 +264,70 @@ type arg struct {
 	literal string // Gno source literal for qeval ("" = not encodable)
 }
 
-func (t Tool) decodeArgs(raw json.RawMessage) ([]arg, error) {
+// decodeArgs validates the call's arguments; send is "" or "<n>ugnot".
+func (t Tool) decodeArgs(raw json.RawMessage) (out []arg, send string, err error) {
 	in := map[string]json.RawMessage{}
 	if len(bytes.TrimSpace(raw)) > 0 && string(bytes.TrimSpace(raw)) != "null" {
 		if err := json.Unmarshal(raw, &in); err != nil {
-			return nil, errors.New("arguments must be a JSON object")
+			return nil, "", errors.New("arguments must be a JSON object")
 		}
 	}
 	known := map[string]bool{}
-	out := make([]arg, 0, len(t.Params))
+	out = make([]arg, 0, len(t.Params))
 	for _, p := range t.Params {
 		known[p.Name] = true
 		v, ok := in[p.Name]
 		if !ok {
-			return nil, fmt.Errorf("missing argument %q", p.Name)
+			return nil, "", fmt.Errorf("missing argument %q", p.Name)
 		}
 		a, err := encode(p, v)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		out = append(out, a)
 	}
-	for k := range in {
-		if !known[k] {
-			return nil, fmt.Errorf("unknown argument %q", k)
+	if t.Send {
+		known[sendArg] = true
+		if v, ok := in[sendArg]; ok {
+			if send, err = decodeSend(v); err != nil {
+				return nil, "", err
+			}
 		}
 	}
-	return out, nil
+	for k := range in {
+		if !known[k] {
+			return nil, "", fmt.Errorf("unknown argument %q", k)
+		}
+	}
+	return out, send, nil
+}
+
+// decodeSend reads an ugnot amount: a JSON integer, or a string "<n>" or
+// "<n>ugnot". Zero (or null) means no coins.
+func decodeSend(v json.RawMessage) (string, error) {
+	errSend := errors.New(`send: want an ugnot amount such as 1000000 or "1000000ugnot"`)
+	v = bytes.TrimSpace(v)
+	if string(v) == "null" {
+		return "", nil
+	}
+	var digits string
+	if len(v) > 0 && v[0] == '"' {
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil || !sendText.MatchString(s) {
+			return "", errSend
+		}
+		digits = strings.TrimSuffix(s, "ugnot")
+	} else {
+		digits = string(v)
+	}
+	n, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil || n < 0 {
+		return "", errSend
+	}
+	if n == 0 {
+		return "", nil
+	}
+	return strconv.FormatInt(n, 10) + "ugnot", nil
 }
 
 func encode(p param, v json.RawMessage) (arg, error) {
@@ -380,25 +437,31 @@ type WriteResult struct {
 	Note       string     `json:"note"`
 }
 
-func (t Tool) write(env *Env, args []arg) *sdk.CallToolResult {
+func (t Tool) write(env *Env, args []arg, send string) *sdk.CallToolResult {
 	targs := make([]txbuild.Arg, len(args))
 	for i, a := range args {
 		targs[i] = txbuild.Arg{Name: a.Name, Value: a.gnokey}
 	}
-	tx, err := txbuild.UnsignedCall(env.Realm, t.Function, targs)
+	tx, err := txbuild.UnsignedCallSend(env.Realm, t.Function, targs, send)
 	if err != nil {
 		return fail(err.Error())
 	}
-	cmd, err := txbuild.GnokeyCommand(env.Realm, t.Function, targs, env.Chain.ChainID, env.Chain.RPC)
+	cmd, err := txbuild.GnokeyCommandSend(env.Realm, t.Function, targs, send, env.Chain.ChainID, env.Chain.RPC)
 	if err != nil {
 		return fail(err.Error())
 	}
-	link, err := txbuild.GnowebLink(env.Chain.Gnoweb, env.Realm, t.Function, targs)
+	link, err := txbuild.GnowebLinkSend(env.Chain.Gnoweb, env.Realm, t.Function, targs, send)
 	if err != nil {
 		return fail(err.Error())
 	}
 	wr := WriteResult{UnsignedTx: tx, Gnokey: cmd, GnowebLink: link, Note: notSent}
-	msg := fmt.Sprintf("Nothing was sent. A human must sign this %s call on %s.\n\n"+
+	coins := ""
+	if send != "" {
+		coins = " It attaches " + send + " from the signer's account."
+	} else if t.Payable {
+		coins = " This function reads the coins sent with it; no coins are attached (pass send to attach some)."
+	}
+	msg := fmt.Sprintf("Nothing was sent. A human must sign this %s call on %s."+coins+"\n\n"+
 		"Sign with gnokey (replace KEYNAME with your key name):\n%s\n\nOr open in gnoweb and sign with your wallet:\n%s",
 		t.Function, env.Chain.ChainID, cmd, link)
 	return &sdk.CallToolResult{Content: []sdk.Content{&sdk.TextContent{Text: msg}}, StructuredContent: wr}

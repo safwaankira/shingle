@@ -114,19 +114,19 @@ func TestEncode(t *testing.T) {
 
 func TestDecodeArgs(t *testing.T) {
 	tl := Tool{Params: []param{{Name: "item", Type: "string"}}}
-	if _, err := tl.decodeArgs(json.RawMessage(`{}`)); err == nil {
+	if _, _, err := tl.decodeArgs(json.RawMessage(`{}`)); err == nil {
 		t.Error("missing arg accepted")
 	}
-	if _, err := tl.decodeArgs(json.RawMessage(`{"item":"a","extra":1}`)); err == nil {
+	if _, _, err := tl.decodeArgs(json.RawMessage(`{"item":"a","extra":1}`)); err == nil {
 		t.Error("unknown arg accepted")
 	}
-	if _, err := tl.decodeArgs(json.RawMessage(`[1]`)); err == nil {
+	if _, _, err := tl.decodeArgs(json.RawMessage(`[1]`)); err == nil {
 		t.Error("array accepted")
 	}
-	if a, err := tl.decodeArgs(json.RawMessage(`{"item":"ale"}`)); err != nil || a[0].gnokey != "ale" {
+	if a, _, err := tl.decodeArgs(json.RawMessage(`{"item":"ale"}`)); err != nil || a[0].gnokey != "ale" {
 		t.Errorf("ok args: %v %v", a, err)
 	}
-	if a, err := (Tool{}).decodeArgs(nil); err != nil || len(a) != 0 {
+	if a, _, err := (Tool{}).decodeArgs(nil); err != nil || len(a) != 0 {
 		t.Errorf("no args: %v %v", a, err)
 	}
 }

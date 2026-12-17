@@ -125,3 +125,35 @@ func TestUnsignedCall(t *testing.T) {
 		t.Fatalf("empty args not [] : %s", b)
 	}
 }
+
+func TestSendField(t *testing.T) {
+	args := []Arg{}
+	tx, err := UnsignedCallSend("gno.land/r/gnoland/wugnot", "Deposit", args, "1000000ugnot")
+	if err != nil || tx.Msg[0].Send != "1000000ugnot" {
+		t.Fatalf("tx %+v %v", tx, err)
+	}
+	cmd, err := GnokeyCommandSend("gno.land/r/gnoland/wugnot", "Deposit", args, "1000000ugnot", "gnoland-1", "https://rpc.gno.land")
+	want := "gnokey maketx call -pkgpath 'gno.land/r/gnoland/wugnot' -func 'Deposit' -send '1000000ugnot' -gas-fee 1000000ugnot -gas-wanted 5000000 -broadcast -chainid 'gnoland-1' -remote 'https://rpc.gno.land' KEYNAME"
+	if err != nil || cmd != want {
+		t.Fatalf("cmd\n got %s\nwant %s (%v)", cmd, want, err)
+	}
+	link, err := GnowebLinkSend("https://gno.land", "gno.land/r/gnoland/wugnot", "Deposit", args, "1000000ugnot")
+	if err != nil || link != "https://gno.land/r/gnoland/wugnot$help&func=Deposit&.send=1000000ugnot" {
+		t.Fatalf("link %s %v", link, err)
+	}
+	// No send: identical to the plain builders.
+	if c2, _ := GnokeyCommandSend("gno.land/r/a/b", "F", args, "", "c", "r"); strings.Contains(c2, "-send") {
+		t.Fatalf("empty send printed: %s", c2)
+	}
+	for _, bad := range []string{"0ugnot", "1000000", "5foo", "1ugnot,2foo", "1 ugnot", "-1ugnot", "'; rm -rf /'"} {
+		if _, err := UnsignedCallSend("gno.land/r/a/b", "F", args, bad); !errors.Is(err, ErrSend) {
+			t.Errorf("tx send %q: %v", bad, err)
+		}
+		if _, err := GnokeyCommandSend("gno.land/r/a/b", "F", args, bad, "c", "r"); !errors.Is(err, ErrSend) {
+			t.Errorf("cmd send %q: %v", bad, err)
+		}
+		if _, err := GnowebLinkSend("https://gno.land", "gno.land/r/a/b", "F", args, bad); !errors.Is(err, ErrSend) {
+			t.Errorf("link send %q: %v", bad, err)
+		}
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -37,7 +38,8 @@ type Arg struct {
 	Value string
 }
 
-// MsgCall is the vm.m_call message, unsigned: caller and send are empty.
+// MsgCall is the vm.m_call message, unsigned: caller is empty; send holds
+// the coins the human would attach ("" unless the caller asked for some).
 type MsgCall struct {
 	Type    string   `json:"@type"`
 	Caller  string   `json:"caller"`
@@ -61,9 +63,31 @@ type Tx struct {
 	Memo       string    `json:"memo"`
 }
 
+// ErrSend is returned when a send amount is not "<n>ugnot".
+var ErrSend = errors.New(`send must be "<n>ugnot" with n a positive integer`)
+
+var sendRe = regexp.MustCompile(`^[1-9][0-9]{0,18}ugnot$`)
+
+// checkSend accepts "" (no coins) or "<n>ugnot".
+func checkSend(send string) error {
+	if send == "" || sendRe.MatchString(send) {
+		return nil
+	}
+	return ErrSend
+}
+
 // UnsignedCall returns the unsigned tx for pkgPath.fn(args...).
 func UnsignedCall(pkgPath, fn string, args []Arg) (Tx, error) {
+	return UnsignedCallSend(pkgPath, fn, args, "")
+}
+
+// UnsignedCallSend is UnsignedCall with coins in the msg's send field
+// ("" or "<n>ugnot").
+func UnsignedCallSend(pkgPath, fn string, args []Arg, send string) (Tx, error) {
 	if err := check(pkgPath, fn); err != nil {
+		return Tx{}, err
+	}
+	if err := checkSend(send); err != nil {
 		return Tx{}, err
 	}
 	vals, err := values(args)
@@ -72,7 +96,7 @@ func UnsignedCall(pkgPath, fn string, args []Arg) (Tx, error) {
 	}
 	return Tx{
 		Msg: []MsgCall{{
-			Type: "/vm.m_call", Caller: "", Send: "",
+			Type: "/vm.m_call", Caller: "", Send: send,
 			PkgPath: pkgPath, Func: fn, Args: vals,
 		}},
 		Fee:        Fee{GasWanted: GasWanted, GasFee: GasFee},
@@ -91,7 +115,15 @@ func ShellQuote(s string) string {
 // GnokeyCommand returns a one-line `gnokey maketx call` for a human to run
 // with their own key. Values with line breaks are refused.
 func GnokeyCommand(pkgPath, fn string, args []Arg, chainID, remote string) (string, error) {
+	return GnokeyCommandSend(pkgPath, fn, args, "", chainID, remote)
+}
+
+// GnokeyCommandSend is GnokeyCommand with a -send flag when send is set.
+func GnokeyCommandSend(pkgPath, fn string, args []Arg, send, chainID, remote string) (string, error) {
 	if err := check(pkgPath, fn, chainID, remote); err != nil {
+		return "", err
+	}
+	if err := checkSend(send); err != nil {
 		return "", err
 	}
 	vals, err := values(args)
@@ -107,6 +139,9 @@ func GnokeyCommand(pkgPath, fn string, args []Arg, chainID, remote string) (stri
 		b.WriteString(" -args ")
 		b.WriteString(ShellQuote(v))
 	}
+	if send != "" {
+		b.WriteString(" -send " + ShellQuote(send))
+	}
 	b.WriteString(" -gas-fee " + GasFee + " -gas-wanted " + GasWanted + " -broadcast -chainid ")
 	b.WriteString(ShellQuote(chainID))
 	b.WriteString(" -remote ")
@@ -118,7 +153,16 @@ func GnokeyCommand(pkgPath, fn string, args []Arg, chainID, remote string) (stri
 // GnowebLink returns <gnoweb><path without gno.land>$help&func=F&<name>=<value>...
 // Every name and value is query-escaped.
 func GnowebLink(gnoweb, pkgPath, fn string, args []Arg) (string, error) {
+	return GnowebLinkSend(gnoweb, pkgPath, fn, args, "")
+}
+
+// GnowebLinkSend is GnowebLink with gnoweb's ".send" field set when send is
+// set (gnoweb prints it into the command it offers).
+func GnowebLinkSend(gnoweb, pkgPath, fn string, args []Arg, send string) (string, error) {
 	if err := check(gnoweb, pkgPath, fn); err != nil {
+		return "", err
+	}
+	if err := checkSend(send); err != nil {
 		return "", err
 	}
 	if _, err := values(args); err != nil {
@@ -134,6 +178,9 @@ func GnowebLink(gnoweb, pkgPath, fn string, args []Arg) (string, error) {
 		b.WriteString(url.QueryEscape(a.Name))
 		b.WriteByte('=')
 		b.WriteString(url.QueryEscape(a.Value))
+	}
+	if send != "" {
+		b.WriteString("&.send=" + url.QueryEscape(send))
 	}
 	return b.String(), nil
 }

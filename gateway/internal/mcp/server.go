@@ -33,7 +33,10 @@ type Handler struct {
 	Chain     *chain.Client
 	Resolver  *cards.Resolver
 	PublicURL string
-	Log       *slog.Logger
+	// Payable finds which write functions read the coins sent (nil: every
+	// write tool offers an optional send).
+	Payable *PayableIndex
+	Log     *slog.Logger
 	// TrustFlyClientIP uses the Fly-Client-IP header (set by Fly's proxy)
 	// as the client address for rate limiting. Off: RemoteAddr.
 	TrustFlyClientIP bool
@@ -108,6 +111,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, "card unusable")
 		return
 	}
+	h.applySend(r.Context(), realm, tools)
 	ctx := context.WithValue(r.Context(), ctxKey{}, &resolved{realm: realm, card: card, tools: tools})
 	h.sdkH.ServeHTTP(w, r.WithContext(ctx))
 }
@@ -129,6 +133,12 @@ func (h *Handler) server(r *http.Request) *sdk.Server {
 		t.Register(s, env)
 	}
 	return s
+}
+
+// applySend marks write tools that take a send amount (only fetches source
+// when the card has user write tools).
+func (h *Handler) applySend(ctx context.Context, realm string, tools []Tool) {
+	AttachSend(ctx, h.Payable, realm, tools)
 }
 
 func (h *Handler) publicURL() string {

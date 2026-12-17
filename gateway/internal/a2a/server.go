@@ -109,8 +109,9 @@ type Handler struct {
 	Resolver  *cards.Resolver
 	PublicURL string
 	Registry  string
-	Signer    TxSender     // nil: draft_card is unavailable
-	Drafts    DraftLimiter // required when Signer is set
+	Payable   *mcp.PayableIndex // nil: every write skill takes an optional send
+	Signer    TxSender          // nil: draft_card is unavailable
+	Drafts    DraftLimiter      // required when Signer is set
 	Log       *slog.Logger
 	// TrustFlyClientIP uses Fly-Client-IP as the client address.
 	TrustFlyClientIP bool
@@ -359,6 +360,7 @@ func (h *Handler) sendMessage(ctx context.Context, r *http.Request, realm string
 	if err != nil {
 		return nil, &rpcError{CodeInternal, "card unusable"}
 	}
+	mcp.AttachSend(ctx, h.Payable, realm, tools)
 	callerCtx := clip(p.Message.ContextID, 128)
 	ctxID := callerCtx
 	if ctxID == "" {
