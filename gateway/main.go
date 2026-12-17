@@ -123,7 +123,7 @@ func main() {
 		a2aH.Signer, a2aH.Drafts = sg, cp
 		if os.Getenv("SHINGLE_WORKER") == "1" {
 			w := &worker.Worker{
-				Chain: c, Query: sg, Tx: sg, Registry: c.Registry, Log: log,
+				Chain: c, Query: sg, Tx: sg, Registry: c.Registry, Log: log, Cache: res,
 				Model: &worker.ChatClient{Spend: cp, HTTP: chain.NewHTTPClient(), Log: log, Providers: []worker.Provider{
 					worker.NearAI(nearKey), worker.DeepSeek(deepseekKey),
 				}},

@@ -87,3 +87,33 @@ func TestSkillShapeChecked(t *testing.T) {
 		t.Error("non-object skill: served as VERIFIED")
 	}
 }
+
+// T09 pre-step C: strings are sanitized before the skill check, so a skill
+// whose name is only bidi/format runes is refused.
+func TestSkillCheckedAfterSanitize(t *testing.T) {
+	f := newFake(t)
+	m := barkeepCard(t, f)
+	m["skills"].([]any)[0].(map[string]any)["name"] = "\u200e\u202e\ufeff"
+	serveOwnCard(t, f, m)
+	if c, _ := f.resolver().Resolve(context.Background(), barkeep); c.Trust == Verified {
+		t.Fatal("format-rune-only skill name: served as VERIFIED")
+	}
+}
+
+// T09 pre-step C: an empty-url interface gets the JSONRPC binding and version
+// 1.0; one with another binding is dropped.
+func TestEmptyURLInterfaceDefaults(t *testing.T) {
+	f := newFake(t)
+	m := barkeepCard(t, f)
+	m["supportedInterfaces"] = []any{map[string]any{"url": ""}, map[string]any{"url": "", "protocolBinding": "GRPC"}}
+	serveOwnCard(t, f, m)
+	c, err := f.resolver().Resolve(context.Background(), barkeep)
+	if err != nil || c.Trust != Verified {
+		t.Fatalf("%v %v", c.Trust, err)
+	}
+	js := string(c.JSON)
+	want := `{"protocolBinding":"JSONRPC","protocolVersion":"1.0","url":"https://shingle-tavern.fly.dev/a2a/` + barkeep + `"}`
+	if !strings.Contains(js, want) || strings.Contains(js, "GRPC") || strings.Count(js, `"url":`) != 1 {
+		t.Fatalf("interfaces: %s", js)
+	}
+}

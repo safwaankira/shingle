@@ -49,16 +49,22 @@ h1{margin:0;font:400 clamp(32px,8vw,44px)/1.08 var(--fell);color:var(--chalk);te
   background:#0D0A07;color:var(--chalk);font:15px/1.2 var(--mono)}
 .ask input::placeholder{color:#8C8270}
 .ask input:focus{border-color:var(--gilt);outline:none;box-shadow:0 0 0 3px rgba(212,167,44,.35)}
-.ask button,.primary{
+.primary{
   padding:12px 20px;border:0;border-radius:8px;background:var(--gilt);color:var(--ink);
   font:600 16px/1.2 var(--sans);box-shadow:0 3px 0 #8E6B12}
-.ask button:active,.primary:active{transform:translateY(2px);box-shadow:0 1px 0 #8E6B12}
+.primary:active{transform:translateY(2px);box-shadow:0 1px 0 #8E6B12}
+/* Secondary: framed in gilt. Only "Add to Claude Code" is solid gold. */
+.ask button{padding:12px 20px;border:2px solid var(--gilt);border-radius:8px;background:transparent;color:var(--gilt);
+  font:600 16px/1.2 var(--sans)}
+.ask button:hover{background:rgba(212,167,44,.1)}
+.ask button:active{transform:translateY(1px)}
 
 .chips{list-style:none;display:flex;flex-wrap:wrap;gap:8px;padding:0;margin:14px 0 0}
 .chips button{
-  padding:5px 11px;border:1px solid rgba(237,230,214,.22);border-radius:999px;background:rgba(31,42,36,.7);
+  padding:5px 11px;border:1px solid rgba(237,230,214,.22);border-radius:6px;background:rgba(31,42,36,.7);
   font:12.5px/1.3 var(--mono);color:var(--dim);white-space:nowrap}
 .chips button:hover{color:var(--chalk);border-color:var(--gilt)}
+.chips button[aria-pressed="true"]{color:var(--ink);background:var(--chalk);border-color:var(--chalk)}
 
 .err{margin:14px 0 0;padding:10px 14px;border-left:4px solid var(--ember);background:rgba(196,83,43,.12);color:#F3D6C9}
 
@@ -87,6 +93,11 @@ h1{margin:0;font:400 clamp(32px,8vw,44px)/1.08 var(--fell);color:var(--chalk);te
 .tip{position:absolute;z-index:3;right:calc(16 * 100cqw / 640);top:calc(198 * 100cqw / 640);width:min(300px,86%);margin:0;padding:12px 14px;
   border-radius:8px;background:var(--board);border:1px solid rgba(237,230,214,.25);box-shadow:0 10px 24px rgba(0,0,0,.5);
   font-size:15px;line-height:1.4}
+/* Upward caret pointing at the seal (centre x 522; tip's right edge at 624). */
+.tip::before,.tip::after{content:"";position:absolute;bottom:100%;right:calc(102 * 100cqw / 640 - 9px);
+  border:9px solid transparent;border-top:0}
+.tip::before{border-bottom-color:rgba(237,230,214,.25)}
+.tip::after{margin-bottom:-1px;border-bottom-color:var(--board)}
 
 .promise{margin:24px 0 0;font-size:18px;line-height:1.4;max-width:34ch}
 
@@ -95,15 +106,17 @@ h1{margin:0;font:400 clamp(32px,8vw,44px)/1.08 var(--fell);color:var(--chalk);te
 .install button:not(.primary){padding:12px 20px;border-radius:8px;border:2px solid var(--gilt);background:transparent;color:var(--gilt);font:600 16px/1.2 var(--sans)}
 /* One line, scrolls sideways: never break the command. */
 .cmd{margin:12px 0 0;padding:10px 14px;white-space:pre;overflow-x:auto;border-radius:6px;background:#0D0A07;border:1px solid rgba(237,230,214,.12);
-  font:13px/1.5 var(--mono);color:var(--dim)}
+  font:13px/1.5 var(--mono);color:var(--dim);
+  /* Fade at the right edge: the command runs on past the box. */
+  -webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 40px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 40px),transparent)}
 .cmd code{font:inherit;white-space:pre}
-.desktop code{font:13px/1.5 var(--mono);color:var(--dim);word-break:break-all}
+.desktop code{font:13px/1.5 var(--mono);color:var(--dim);overflow-wrap:anywhere}
 
 .desktop{margin:14px 0 0;padding:14px 14px 14px 6px;border-radius:8px;background:var(--board);box-shadow:inset 0 0 0 5px #2B1A0F}
 .desktop ol{margin:0;padding-left:30px}
 .desktop li{margin:6px 0;font-size:15px}
 .desktop b{font-weight:600;color:var(--gilt)}
-.small{margin-left:6px;padding:2px 10px;border-radius:6px;border:1px solid var(--gilt);background:transparent;color:var(--gilt);font-size:13px}
+.small{padding:2px 10px;border-radius:6px;border:1px solid var(--gilt);background:transparent;color:var(--gilt);font-size:13px}
 
 .menu{margin:20px 0 0}
 .menu summary{cursor:pointer;font-size:15px;color:var(--dim)}

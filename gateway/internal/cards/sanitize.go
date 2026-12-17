@@ -49,14 +49,17 @@ func IsBidiOrFormat(r rune) bool {
 
 // sanitizeCard checks and rewrites a card before it is served:
 //   - it must pass ValidCardJSON;
+//   - every string value goes through SanitizeText first, so the checks
+//     below see the text that is served;
 //   - every supportedInterfaces entry must be an object whose url is https,
 //     on the gateway's own host, with path /a2a/<realmPath> (no user, query
-//     or fragment); an empty url is set to that URL; other entries are
-//     dropped, and a card left with none gets the gateway's interface;
+//     or fragment); an empty url is set to that URL and gets the JSONRPC
+//     binding and version 1.0 when they are missing (an entry with another
+//     binding is dropped); other entries are dropped, and a card left with
+//     none gets the gateway's interface;
 //   - every skill must be an object with non-empty string id, name and
 //     description within the package's length caps (at most 32 skills);
-//   - every Shingle Gno extension must bind realmPath to the requested path;
-//   - every string value goes through SanitizeText.
+//   - every Shingle Gno extension must bind realmPath to the requested path.
 func sanitizeCard(s, realmPath, publicURL string) ([]byte, bool) {
 	if !ValidCardJSON(s) {
 		return nil, false
@@ -67,6 +70,7 @@ func sanitizeCard(s, realmPath, publicURL string) ([]byte, bool) {
 	if err := dec.Decode(&m); err != nil {
 		return nil, false
 	}
+	m = walkStrings(m).(map[string]any)
 	base, err := url.Parse(publicURL)
 	if err != nil || base.Host == "" {
 		return nil, false
@@ -85,6 +89,14 @@ func sanitizeCard(s, realmPath, publicURL string) ([]byte, bool) {
 			continue
 		}
 		if raw == "" {
+			if b, _ := im["protocolBinding"].(string); b == "" {
+				im["protocolBinding"] = "JSONRPC"
+			} else if b != "JSONRPC" {
+				continue
+			}
+			if v, _ := im["protocolVersion"].(string); v == "" {
+				im["protocolVersion"] = "1.0"
+			}
 			im["url"] = own
 			kept = append(kept, im)
 			continue
@@ -116,17 +128,20 @@ func sanitizeCard(s, realmPath, publicURL string) ([]byte, bool) {
 			}
 		}
 	}
-	clean := walkStrings(m)
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(clean); err != nil {
+	if err := enc.Encode(m); err != nil {
 		return nil, false
 	}
 	return bytes.TrimRight(buf.Bytes(), "\n"), true
 }
 
-// validSkills checks the skills array's shape.
+// unescapeLen undoes SanitizeText's &lt;/&gt; so length caps count the
+// realm's own characters, the same as the Gno package's caps.
+var unescapeLen = strings.NewReplacer("&lt;", "<", "&gt;", ">")
+
+// validSkills checks the skills array's shape. It runs on sanitized text.
 func validSkills(v any) bool {
 	skills, ok := v.([]any)
 	if !ok || len(skills) > maxSkills {
@@ -139,7 +154,7 @@ func validSkills(v any) bool {
 		}
 		for k, max := range map[string]int{"id": maxSkillID, "name": maxSkillName, "description": maxSkillDescription} {
 			str, ok := sm[k].(string)
-			if !ok || strings.TrimSpace(str) == "" || utf8.RuneCountInString(str) > max {
+			if !ok || strings.TrimSpace(str) == "" || utf8.RuneCountInString(unescapeLen.Replace(str)) > max {
 				return false
 			}
 		}

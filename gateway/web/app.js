@@ -9,7 +9,7 @@
     VERIFIED: "VERIFIED: the realm publishes this card itself, through the Shingle package.",
     APPROVED: "APPROVED: a community draft that the address in the realm path approved on chain.",
     DRAFT: "DRAFT: written by Shingle's drafting service from the realm's source; its author has not approved it yet.",
-    UNVERIFIED: "UNVERIFIED: built automatically from the realm's public function list",
+    UNVERIFIED: "UNVERIFIED: built automatically from the realm's public function list.",
   };
   const pathRe = /^gno\.land\/r\/[a-z][a-z0-9_-]*(\/[a-z][a-z0-9_-]*)+$/;
   let current = "", seq = 0;
@@ -128,6 +128,7 @@
       ul.append(li);
     });
     $("menu-sum").textContent = skills.length === 1 ? "1 skill as text" : skills.length + " skills as text";
+    document.querySelectorAll(".chips button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.r === p)));
     $("desktop").hidden = true; $("add-desktop").setAttribute("aria-expanded", "false");
     result.hidden = false; actions.hidden = false;
   }
@@ -150,6 +151,8 @@
   seal.addEventListener("blur", () => showTip(false));
   seal.addEventListener("click", () => { pinned = !pinned || tip.hidden; showTip(pinned); });
   addEventListener("keydown", (e) => { if (e.key === "Escape" && !tip.hidden) { showTip(false); } });
+  // A click anywhere outside the seal and its tip closes the tip.
+  document.addEventListener("click", (e) => { if (!tip.hidden && !seal.contains(e.target) && !tip.contains(e.target)) showTip(false); });
   $("add-code").addEventListener("click", (e) => copy($("cmd").textContent, e.currentTarget, "Add to Claude Code"));
   $("add-desktop").addEventListener("click", (e) => {
     const d = $("desktop"), open = d.hidden;

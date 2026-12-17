@@ -383,3 +383,35 @@ func TestStaleFailTaskCapRetriesNextUTCDay(t *testing.T) {
 		t.Fatalf("next day calls %+v", tx.calls)
 	}
 }
+
+type forgetLog struct{ paths []string }
+
+func (f *forgetLog) Forget(p string) { f.paths = append(f.paths, p) }
+
+// T09 pre-step A: the worker forgets the realm's cached card after
+// CompleteDraft, FailTask and RejectTask (not after ClaimTask).
+func TestWorkerForgetsCacheOnSettle(t *testing.T) {
+	m := &fakeModel{replies: []string{validBlog}}
+	w, tx, _ := setup(t, m, task(9, "gno.land/r/gnoland/blog", StateSubmitted), task(10, "gno.land/r/nobody/nothere", StateSubmitted))
+	fl := &forgetLog{}
+	w.Cache = fl
+	if err := w.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(tx.calls) != 3 || tx.calls[1].fn != "CompleteDraft" || tx.calls[2].fn != "RejectTask" {
+		t.Fatalf("calls %+v", tx.calls)
+	}
+	if len(fl.paths) != 2 || fl.paths[0] != "gno.land/r/gnoland/blog" || fl.paths[1] != "gno.land/r/nobody/nothere" {
+		t.Fatalf("forgot %v", fl.paths)
+	}
+	m2 := &fakeModel{replies: []string{"bad", "bad"}}
+	w2, tx2, _ := setup(t, m2, task(5, "gno.land/r/gnoland/blog", StateSubmitted))
+	fl2 := &forgetLog{}
+	w2.Cache = fl2
+	if err := w2.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if tx2.calls[len(tx2.calls)-1].fn != "FailTask" || len(fl2.paths) != 1 {
+		t.Fatalf("FailTask: calls %+v, forgot %v", tx2.calls, fl2.paths)
+	}
+}

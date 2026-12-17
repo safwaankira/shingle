@@ -50,6 +50,9 @@ const (
 	RatePerMin = 60
 	maxLocal   = 1000
 	listMax    = 50
+	// pageMax caps a ListTasks page one below the registry's 50-row limit:
+	// one extra row is read to know whether a next page exists.
+	pageMax = listMax - 1
 	// MaxDraftAge: a realm whose card is a community DRAFT may be re-drafted
 	// only once that draft is older than this.
 	MaxDraftAge = 7 * 24 * time.Hour
@@ -591,6 +594,8 @@ func (h *Handler) draftGate(ctx context.Context, path string) (Task, bool, *rpcE
 	if fns, adminOnly := worker.UserFunctions(help); len(fns) == 0 || adminOnly {
 		return Task{}, false, &rpcError{CodeInvalidParams, "realm has no callable non-admin function to describe"}
 	}
+	// A cached card may predate a draft that just completed: read it fresh.
+	h.Resolver.Forget(path)
 	card, err := h.Resolver.Resolve(ctx, path)
 	switch {
 	case errors.Is(err, cards.ErrNotFound):
@@ -715,8 +720,8 @@ func (h *Handler) listTasks(ctx context.Context, realm string, raw json.RawMessa
 			return nil, &rpcError{CodeInvalidParams, "bad params"}
 		}
 	}
-	if p.PageSize <= 0 || p.PageSize > listMax {
-		p.PageSize = listMax
+	if p.PageSize <= 0 || p.PageSize > pageMax {
+		p.PageSize = pageMax
 	}
 	offset := 0
 	if p.PageToken != "" {

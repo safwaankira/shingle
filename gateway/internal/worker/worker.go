@@ -103,10 +103,18 @@ type Worker struct {
 	Interval time.Duration
 	Log      *slog.Logger
 	Now      func() time.Time // default time.Now
+	// Cache, if set, forgets a realm's cached card once its task settles
+	// (CompleteDraft, FailTask or RejectTask), so the next read is fresh.
+	Cache Forgetter
 
 	mu      sync.Mutex
 	retried map[uint64]bool  // stale WORKING tasks already retried once (in memory)
 	failDay map[uint64]int64 // stale task whose FailTask hit a cap: UTC day to try again
+}
+
+// Forgetter drops a realm from a card cache (cards.Resolver).
+type Forgetter interface {
+	Forget(realmPath string)
 }
 
 // Task is the registry's TaskJSON shape.
@@ -265,7 +273,7 @@ func (w *Worker) recoverStale(stop, ctx context.Context, working []Task) {
 			}
 			log.Warn("stale task retry did not settle it; failing", "err", err)
 		}
-		err := w.send(ctx, log, "FailTask", id, "worker stopped mid-draft; retry did not finish")
+		err := w.settle(ctx, log, t.Input, "FailTask", id, "worker stopped mid-draft; retry did not finish")
 		if errors.Is(err, caps.ErrCap) {
 			w.mu.Lock()
 			w.failDay[t.ID] = today + 1
@@ -282,20 +290,20 @@ func (w *Worker) Handle(ctx context.Context, t Task) error {
 	realm := t.Input
 	if !cards.ValidPath(realm) {
 		log.Info("invalid realm path; rejecting")
-		return w.send(ctx, log, "RejectTask", id, "invalid realm path")
+		return w.settle(ctx, log, realm, "RejectTask", id, "invalid realm path")
 	}
 
 	help, err := w.Chain.HelpJSON(ctx, realm)
 	if errors.Is(err, chain.ErrNotFound) || chain.IsPkgNotFound(err) {
 		log.Info("realm not found; rejecting", "realm", realm)
-		return w.send(ctx, log, "RejectTask", id, "realm not found")
+		return w.settle(ctx, log, realm, "RejectTask", id, "realm not found")
 	}
 	if err != nil {
 		return fmt.Errorf("help: %w", err)
 	}
 	if len(help.Functions) == 0 {
 		log.Info("no callable functions; rejecting", "realm", realm)
-		return w.send(ctx, log, "RejectTask", id, "realm has no callable functions")
+		return w.settle(ctx, log, realm, "RejectTask", id, "realm has no callable functions")
 	}
 
 	if err := w.send(ctx, log, "ClaimTask", id); err != nil {
@@ -318,7 +326,7 @@ func (w *Worker) draft(ctx context.Context, log *slog.Logger, id, realm string, 
 	user, err := w.userMessage(ctx, realm, fns, adminOnly)
 	if err != nil {
 		log.Warn("reading realm failed", "err", err)
-		return w.send(ctx, log, "FailTask", id, "could not read the realm source")
+		return w.settle(ctx, log, realm, "FailTask", id, "could not read the realm source")
 	}
 
 	var errs []string
@@ -330,7 +338,7 @@ func (w *Worker) draft(ctx context.Context, log *slog.Logger, id, realm string, 
 		r, err := w.Model.Complete(ctx, Prompt, msg)
 		if err != nil {
 			log.Warn("model call failed", "attempt", attempt, "err", err)
-			return w.send(ctx, log, "FailTask", id, "model unavailable or over budget")
+			return w.settle(ctx, log, realm, "FailTask", id, "model unavailable or over budget")
 		}
 		log.Info("model replied", "attempt", attempt, "provider", r.Provider, "model", r.Model,
 			"inTokens", r.InTokens, "outTokens", r.OutTokens, "costUsd", float64(r.CostNano)/1e9)
@@ -338,12 +346,22 @@ func (w *Worker) draft(ctx context.Context, log *slog.Logger, id, realm string, 
 		if len(verrs) == 0 {
 			spec := d.Spec()
 			log.Info("draft valid", "skills", len(d.Skills), "specBytes", len(spec))
-			return w.send(ctx, log, "CompleteDraft", id, d.Name, d.Description, spec)
+			return w.settle(ctx, log, realm, "CompleteDraft", id, d.Name, d.Description, spec)
 		}
 		errs = verrs
 		log.Info("draft invalid", "attempt", attempt, "errors", len(verrs), "first", verrs[0])
 	}
-	return w.send(ctx, log, "FailTask", id, reason("model output invalid: "+errs[0]))
+	return w.settle(ctx, log, realm, "FailTask", id, reason("model output invalid: "+errs[0]))
+}
+
+// settle sends a terminal tx (CompleteDraft, FailTask, RejectTask) for a task
+// on realm, then forgets realm's cached card.
+func (w *Worker) settle(ctx context.Context, log *slog.Logger, realm, fn string, args ...string) error {
+	err := w.send(ctx, log, fn, args...)
+	if w.Cache != nil {
+		w.Cache.Forget(realm)
+	}
+	return err
 }
 
 func (w *Worker) send(ctx context.Context, log *slog.Logger, fn string, args ...string) error {
