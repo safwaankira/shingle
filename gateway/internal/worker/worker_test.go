@@ -97,7 +97,7 @@ func blogHelp(t *testing.T) chain.HelpDoc {
 	return h
 }
 
-const validBlog = `{"name":"Gno.land blog","description":"The official Gno.land blog: posts and comments.","skills":[
+const validBlog = `{"name":"Gno blog","description":"The official Gno blog: posts and comments.","skills":[
  {"id":"add_comment","kind":"write","function":"AddComment","params":[{"name":"postSlug","type":"string"},{"name":"comment","type":"string"}],"description":"Add a comment to the post with this slug."},
  {"id":"post_exists","kind":"read","function":"PostExists","params":[{"name":"slug","type":"string"}],"description":"Check whether a post with this slug exists."}]}`
 
@@ -126,11 +126,11 @@ func TestHappyPath(t *testing.T) {
 	a := tx.calls[1].args
 	want := "add_comment\twrite\tAddComment\tpostSlug:string,comment:string\tAdd a comment to the post with this slug.\n" +
 		"post_exists\tread\tPostExists\tslug:string\tCheck whether a post with this slug exists."
-	if a[0] != "9" || a[1] != "Gno.land blog" || a[3] != want {
+	if a[0] != "9" || a[1] != "Gno blog" || a[3] != want {
 		t.Fatalf("complete args %q", a)
 	}
 	p := m.prompts[0]
-	if len(p) > maxSourceBytes+8<<10 || !strings.Contains(p, "<untrusted_source>") || !strings.Contains(p, "A blog.") {
+	if len(p) > maxSourceBytes+8<<10 || !strings.Contains(p, "Source:\n<untrusted id=") || !strings.Contains(p, "A blog.") {
 		t.Fatalf("prompt size %d", len(p))
 	}
 	if strings.Contains(p, "gnoblog_test.gno ====") || strings.Contains(p, "filetest.gno ====") {
@@ -207,7 +207,7 @@ func TestValidateRefusals(t *testing.T) {
 		"long desc":  strings.Replace(validBlog, "Check whether", strings.Repeat("a", 201), 1),
 		"bad id":     strings.Replace(validBlog, `"id":"post_exists"`, `"id":"Post-Exists"`, 1),
 		"dup id":     strings.Replace(validBlog, `"id":"post_exists"`, `"id":"add_comment"`, 1),
-		"extra key":  strings.Replace(validBlog, `"name":"Gno.land blog"`, `"name":"Gno.land blog","url":"x"`, 1),
+		"extra key":  strings.Replace(validBlog, `"name":"Gno blog"`, `"name":"Gno blog","url":"x"`, 1),
 		"no skills":  `{"name":"a","description":"b","skills":[]}`,
 	}
 	for name, in := range cases {
@@ -261,7 +261,7 @@ func TestAdminFunctionsDroppedBeforeModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := m.prompts[0]
-	fl := p[strings.Index(p, "Callable functions"):strings.Index(p, "<untrusted_package_doc>")]
+	fl := p[strings.Index(p, "Callable functions"):strings.Index(p, "Package doc:")]
 	for _, n := range []string{"AdminAddModerator", "AdminSetInPause", "ModAddPost", "ModDelComment"} {
 		if strings.Contains(fl, `"`+n+`"`) {
 			t.Errorf("%s given to the model", n)

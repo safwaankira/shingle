@@ -193,6 +193,37 @@ func (c *Caps) CheckModel(worstNano int64) error {
 	return nil
 }
 
+// ReserveModel checks and records worstNano in one step, so concurrent
+// calls can't both pass a check only one fits. Settle it with SettleModel.
+func (c *Caps) ReserveModel(worstNano int64) error {
+	if worstNano < 0 {
+		return errors.New("caps: negative reservation")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.st.ModelNano+worstNano > ModelNanoUSD {
+		return fmt.Errorf("%w: model spend $1.00 total (spent $%.6f, worst case of this call $%.6f)",
+			ErrCap, float64(c.st.ModelNano)/1e9, float64(worstNano)/1e9)
+	}
+	prev := c.st
+	c.st.ModelNano += worstNano
+	if err := c.save(); err != nil {
+		c.st = prev
+		return err
+	}
+	return nil
+}
+
+// SettleModel replaces a reservation with the real cost (which is recorded
+// in full even if it is above the reservation).
+func (c *Caps) SettleModel(reservedNano, actualNano int64) error {
+	actualNano = max(0, actualNano)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.st.ModelNano = max(0, c.st.ModelNano-reservedNano+actualNano)
+	return c.save()
+}
+
 // AddModel records nano-USD actually spent on a model call.
 func (c *Caps) AddModel(nano int64) error {
 	if nano <= 0 {

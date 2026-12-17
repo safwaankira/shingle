@@ -2,9 +2,12 @@ package cards
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -61,5 +64,101 @@ func TestResolveNotFoundCached(t *testing.T) {
 	r.Resolve(context.Background(), "gno.land/r/nobody/nothere")
 	if n := atomic.LoadInt32(&f.hits); n != 2*first {
 		t.Fatalf("hits after 31 s %d, want %d", n, 2*first)
+	}
+}
+
+// barkeepCard returns the barkeep agent-card fixture as a map.
+func barkeepCard(t *testing.T, f *fake) map[string]any {
+	t.Helper()
+	var env struct {
+		Result struct {
+			Response struct {
+				ResponseBase struct{ Data string }
+			}
+		}
+	}
+	if err := json.Unmarshal(f.body("qrender_barkeep_agentcard_dev.json"), &env); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := base64.StdEncoding.DecodeString(env.Result.Response.ResponseBase.Data)
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func serveOwnCard(t *testing.T, f *fake, m map[string]any) {
+	b, _ := json.Marshal(m)
+	f.inner["own.json"] = qrenderBody(string(b))
+	f.rpc["vm/qrender|"+barkeep+":agent-card"] = "own.json"
+	f.web[strings.TrimPrefix(barkeep, "gno.land")+"$help&json"] = "help_barkeep_dev.json"
+}
+
+// R2 finding 6: a realm card must point at this gateway over https and bind
+// the requested path; otherwise it is not served as VERIFIED.
+func TestOwnCardURLAndPathChecked(t *testing.T) {
+	for name, mut := range map[string]func(m map[string]any){
+		"http url": func(m map[string]any) {
+			m["supportedInterfaces"].([]any)[0].(map[string]any)["url"] = "http://shingle-tavern.fly.dev/a2a/x"
+		},
+		"foreign host": func(m map[string]any) {
+			m["supportedInterfaces"].([]any)[0].(map[string]any)["url"] = "https://evil.example/a2a/x"
+		},
+		"other path": func(m map[string]any) {
+			m["capabilities"].(map[string]any)["extensions"].([]any)[0].(map[string]any)["params"].(map[string]any)["realmPath"] = "gno.land/r/gnoland/wugnot"
+		},
+	} {
+		f := newFake(t)
+		m := barkeepCard(t, f)
+		mut(m)
+		serveOwnCard(t, f, m)
+		c, err := f.resolver().Resolve(context.Background(), barkeep)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if c.Trust == Verified {
+			t.Errorf("%s: served as VERIFIED", name)
+		}
+	}
+}
+
+// R2 finding 6: a card without an interface URL gets the gateway's own.
+func TestOwnCardMissingURLOverridden(t *testing.T) {
+	f := newFake(t)
+	m := barkeepCard(t, f)
+	m["supportedInterfaces"] = []any{}
+	serveOwnCard(t, f, m)
+	c, err := f.resolver().Resolve(context.Background(), barkeep)
+	if err != nil || c.Trust != Verified {
+		t.Fatalf("%v %v", c.Trust, err)
+	}
+	if !strings.Contains(string(c.JSON), `"url":"https://shingle-tavern.fly.dev/a2a/`+barkeep+`"`) {
+		t.Fatalf("url not set: %s", c.JSON)
+	}
+}
+
+// R2 finding 6: every string served is stripped of control/bidi runes and
+// has < and > HTML-escaped.
+func TestServedCardStringsSanitised(t *testing.T) {
+	f := newFake(t)
+	m := barkeepCard(t, f)
+	m["description"] = "Menu <script>alert(1)</script>\u202Eevil\u0007"
+	m["skills"].([]any)[0].(map[string]any)["name"] = "<img src=x onerror=alert(1)>"
+	serveOwnCard(t, f, m)
+	c, err := f.resolver().Resolve(context.Background(), barkeep)
+	if err != nil || c.Trust != Verified {
+		t.Fatalf("%v %v", c.Trust, err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(c.JSON, &out); err != nil {
+		t.Fatal(err)
+	}
+	d := out["description"].(string)
+	if d != "Menu &lt;script&gt;alert(1)&lt;/script&gt;evil" {
+		t.Fatalf("description %q", d)
+	}
+	if n := out["skills"].([]any)[0].(map[string]any)["name"].(string); strings.ContainsAny(n, "<>") {
+		t.Fatalf("skill name %q", n)
 	}
 }

@@ -72,10 +72,11 @@ type Reply struct {
 	CostNano  int64
 }
 
-// Spend is the model budget (caps.Caps).
+// Spend is the model budget (caps.Caps): the worst case is reserved before
+// each call and settled with the billed cost after.
 type Spend interface {
-	CheckModel(worstNano int64) error
-	AddModel(nano int64) error
+	ReserveModel(worstNano int64) error
+	SettleModel(reservedNano, actualNano int64) error
 }
 
 // Model is what the worker needs from a chat model.
@@ -135,10 +136,11 @@ func (c *ChatClient) markDown(p Provider, code int) {
 // ErrNoProvider means no provider is configured.
 var ErrNoProvider = errors.New("model: no provider configured")
 
-// WorstCaseNano is the most a call can cost: the prompt (estimated at one
-// token per 3 bytes, rounded up) plus a full MaxOutputTokens reply.
+// WorstCaseNano is the most a call can cost: the prompt at one token per
+// byte (no tokenizer gives more) plus message overhead, and a full
+// MaxOutputTokens reply.
 func (p Provider) WorstCaseNano(system, user string) int64 {
-	in := int64(len(system)+len(user))/3 + 1 + 16
+	in := int64(len(system)+len(user)) + 16
 	return in*p.InNano + MaxOutputTokens*p.OutNano
 }
 
@@ -158,10 +160,14 @@ func (c *ChatClient) Complete(ctx context.Context, system, user string) (Reply, 
 			errs = append(errs, p.Name+": unavailable (cooling down after 401/402)")
 			continue
 		}
-		if err := c.Spend.CheckModel(p.WorstCaseNano(system, user)); err != nil {
+		worst := p.WorstCaseNano(system, user)
+		if err := c.Spend.ReserveModel(worst); err != nil {
 			return Reply{}, err
 		}
-		r, err := c.call(ctx, p, system, user)
+		r, billed, err := c.call(ctx, p, system, user)
+		if serr := c.Spend.SettleModel(worst, billed); serr != nil && err == nil {
+			err = serr
+		}
 		if err == nil {
 			return r, nil
 		}
@@ -177,7 +183,11 @@ func (c *ChatClient) Complete(ctx context.Context, system, user string) (Reply, 
 	return Reply{}, errors.New("model: all providers failed: " + strings.Join(errs, "; "))
 }
 
-func (c *ChatClient) call(ctx context.Context, p Provider, system, user string) (Reply, error) {
+// call makes one request. billed is what to charge: the real cost from
+// usage, the worst case when the call timed out, the reply was unreadable or
+// usage was missing or zero, and 0 when the provider refused the request.
+func (c *ChatClient) call(ctx context.Context, p Provider, system, user string) (r Reply, billed int64, err error) {
+	worst := p.WorstCaseNano(system, user)
 	body, _ := json.Marshal(map[string]any{
 		"model": p.Model,
 		"messages": []map[string]string{
@@ -192,7 +202,7 @@ func (c *ChatClient) call(ctx context.Context, p Provider, system, user string) 
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(p.BaseURL, "/")+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return Reply{}, err
+		return Reply{}, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+p.Key)
@@ -205,17 +215,18 @@ func (c *ChatClient) call(ctx context.Context, p Provider, system, user string) 
 		// Transport errors from net/http never include headers, so the key
 		// can't leak here; keep only the class of error anyway.
 		if ctx.Err() != nil {
-			return Reply{}, errors.New("timeout")
+			// It may have run (and been billed) upstream.
+			return Reply{}, worst, errors.New("timeout")
 		}
-		return Reply{}, errors.New("request failed")
+		return Reply{}, 0, errors.New("request failed")
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxModelBody))
 	if err != nil {
-		return Reply{}, errors.New("read failed")
+		return Reply{}, worst, errors.New("read failed")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return Reply{}, statusError{resp.StatusCode}
+		return Reply{}, 0, statusError{resp.StatusCode}
 	}
 	var out struct {
 		Model   string `json:"model"`
@@ -231,12 +242,11 @@ func (c *ChatClient) call(ctx context.Context, p Provider, system, user string) 
 	}
 	if err := json.Unmarshal(b, &out); err != nil || len(out.Choices) == 0 {
 		// The call may have been billed: count the worst case.
-		_ = c.Spend.AddModel(p.WorstCaseNano(system, user))
-		return Reply{}, errors.New("bad response")
+		return Reply{}, worst, errors.New("bad response")
 	}
-	r := Reply{Text: out.Choices[0].Message.Content, Provider: p.Name, Model: p.Model}
-	if out.Usage == nil {
-		r.CostNano = p.WorstCaseNano(system, user)
+	r = Reply{Text: out.Choices[0].Message.Content, Provider: p.Name, Model: p.Model}
+	if out.Usage == nil || out.Usage.Prompt <= 0 && out.Usage.Completion <= 0 {
+		r.CostNano = worst
 	} else {
 		r.InTokens, r.OutTokens = out.Usage.Prompt, out.Usage.Completion
 		r.CostNano = r.InTokens*p.InNano + r.OutTokens*p.OutNano
@@ -244,8 +254,5 @@ func (c *ChatClient) call(ctx context.Context, p Provider, system, user string) 
 	if out.Model != "" {
 		r.Model = out.Model
 	}
-	if err := c.Spend.AddModel(r.CostNano); err != nil {
-		return r, err
-	}
-	return r, nil
+	return r, r.CostNano, nil
 }

@@ -21,15 +21,16 @@ import (
 
 // Limits.
 const (
-	MaxTools       = 32 // including about_card
-	maxToolName    = 64
-	maxDescription = 300
-	maxResult      = 16 << 10
-	untrusted      = "Untrusted realm-provided text: "
-	writeSuffix    = " — returns an unsigned tx; a human must sign it."
-	operatorReply  = "This skill runs through Shingle's A2A endpoint, not your wallet."
-	notSent        = "Not sent. Sign it yourself."
-	aboutCard      = "about_card"
+	MaxTools        = 32 // including about_card
+	maxToolName     = 64
+	maxDescription  = 300
+	maxResult       = 16 << 10
+	untrusted       = "Untrusted realm-provided text: "
+	untrustedOutput = "Untrusted chain output:\n"
+	writeSuffix     = " — returns an unsigned tx; a human must sign it."
+	operatorReply   = "This skill runs through Shingle's A2A endpoint, not your wallet."
+	notSent         = "Not sent. Sign it yourself."
+	aboutCard       = "about_card"
 )
 
 var (
@@ -339,7 +340,7 @@ func (t Tool) read(ctx context.Context, env *Env, args []arg) *sdk.CallToolResul
 	if out == "" {
 		out = "(empty result)"
 	}
-	return text(out)
+	return text(untrustedOutput + cards.SanitizeText(out, true))
 }
 
 // WriteResult is the structured content of a write tool call.

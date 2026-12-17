@@ -92,6 +92,13 @@ func New(c *chain.Client) *Resolver {
 	return &Resolver{Chain: c, PublicURL: DefaultPublicURL, Now: time.Now, Log: slog.Default()}
 }
 
+func (r *Resolver) publicURL() string {
+	if r.PublicURL == "" {
+		return DefaultPublicURL
+	}
+	return r.PublicURL
+}
+
 // ValidPath reports whether p is gno.land/r/ followed by at least 2
 // segments, each [a-z][a-z0-9]*([_-][a-z0-9]+)*, at most 200 bytes.
 // Same grammar as the registry's pathError.
@@ -197,8 +204,8 @@ func (r *Resolver) resolve(ctx context.Context, realmPath string) (Card, error) 
 	out, err := r.Chain.QRender(ctx, realmPath, "agent-card")
 	switch {
 	case err == nil:
-		if ValidCardJSON(out) {
-			return Card{Trust: Verified, JSON: json.RawMessage(out), Source: SourceRealm, FetchedAt: now}, nil
+		if js, ok := sanitizeCard(out, realmPath, r.publicURL()); ok {
+			return Card{Trust: Verified, JSON: js, Source: SourceRealm, FetchedAt: now}, nil
 		}
 	case chain.IsChainError(err):
 		r.Log.Debug("no own card", "realm", realmPath, "err", err)
@@ -230,9 +237,13 @@ func (r *Resolver) resolve(ctx context.Context, realmPath string) (Card, error) 
 	if chainID == "" {
 		chainID = doc.ChainID
 	}
-	js, err := AutoCard(realmPath, chainID, r.PublicURL, doc)
+	raw, err := AutoCard(realmPath, chainID, r.publicURL(), doc)
 	if err != nil {
 		return Card{}, err
+	}
+	js, ok := sanitizeCard(string(raw), realmPath, r.publicURL())
+	if !ok {
+		return Card{}, errors.New("auto card failed its own checks")
 	}
 	return Card{Trust: Unverified, JSON: js, Source: SourceAuto, FetchedAt: now}, nil
 }
@@ -266,10 +277,11 @@ func (r *Resolver) fromRegistry(ctx context.Context, realmPath string, now time.
 	default:
 		return Card{}, false, nil
 	}
-	if !ValidCardJSON(out) {
+	js, ok := sanitizeCard(out, realmPath, r.publicURL())
+	if !ok {
 		return Card{}, false, nil
 	}
-	return Card{Trust: trust, JSON: json.RawMessage(out), Source: SourceRegistry, FetchedAt: now}, true, nil
+	return Card{Trust: trust, JSON: js, Source: SourceRegistry, FetchedAt: now}, true, nil
 }
 
 // requiredKeys are the A2A v1.0 AgentCard required fields.

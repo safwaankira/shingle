@@ -5,8 +5,10 @@ package txbuild
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
+	"unicode"
 )
 
 // Fixed fee for every built call (SPEC: the human may raise it).
@@ -19,9 +21,15 @@ const (
 // text, so a pasted command never hits shell redirection.
 const KeyPlaceholder = "KEYNAME"
 
+// ErrControl is returned when any input (arg name or value, pkg path, func,
+// chain id, remote, gnoweb base) holds a C0/C1 control character (NUL, ESC,
+// backspace, tab, ...) or a bidi/format rune: they can hide or rewrite what
+// a human sees in a terminal or a link.
+var ErrControl = errors.New("argument contains a control or bidi character")
+
 // ErrNewline is returned when any value holds a line break: gnokey -args
-// and gnoweb form fields are single-line.
-var ErrNewline = errors.New("argument contains a line break")
+// and gnoweb form fields are single-line. It wraps ErrControl.
+var ErrNewline = fmt.Errorf("%w (line break)", ErrControl)
 
 // Arg is one named call argument, already encoded as gnokey text.
 type Arg struct {
@@ -55,6 +63,9 @@ type Tx struct {
 
 // UnsignedCall returns the unsigned tx for pkgPath.fn(args...).
 func UnsignedCall(pkgPath, fn string, args []Arg) (Tx, error) {
+	if err := check(pkgPath, fn); err != nil {
+		return Tx{}, err
+	}
 	vals, err := values(args)
 	if err != nil {
 		return Tx{}, err
@@ -80,8 +91,8 @@ func ShellQuote(s string) string {
 // GnokeyCommand returns a one-line `gnokey maketx call` for a human to run
 // with their own key. Values with line breaks are refused.
 func GnokeyCommand(pkgPath, fn string, args []Arg, chainID, remote string) (string, error) {
-	if hasNewline(pkgPath) || hasNewline(fn) || hasNewline(chainID) || hasNewline(remote) {
-		return "", ErrNewline
+	if err := check(pkgPath, fn, chainID, remote); err != nil {
+		return "", err
 	}
 	vals, err := values(args)
 	if err != nil {
@@ -107,8 +118,8 @@ func GnokeyCommand(pkgPath, fn string, args []Arg, chainID, remote string) (stri
 // GnowebLink returns <gnoweb><path without gno.land>$help&func=F&<name>=<value>...
 // Every name and value is query-escaped.
 func GnowebLink(gnoweb, pkgPath, fn string, args []Arg) (string, error) {
-	if hasNewline(fn) {
-		return "", ErrNewline
+	if err := check(gnoweb, pkgPath, fn); err != nil {
+		return "", err
 	}
 	if _, err := values(args); err != nil {
 		return "", err
@@ -130,12 +141,31 @@ func GnowebLink(gnoweb, pkgPath, fn string, args []Arg) (string, error) {
 func values(args []Arg) ([]string, error) {
 	vals := make([]string, 0, len(args))
 	for _, a := range args {
-		if hasNewline(a.Name) || hasNewline(a.Value) {
-			return nil, ErrNewline
+		if err := check(a.Name, a.Value); err != nil {
+			return nil, err
 		}
 		vals = append(vals, a.Value)
 	}
 	return vals, nil
+}
+
+// check refuses line breaks (ErrNewline), then any other control or bidi
+// rune (ErrControl).
+func check(ss ...string) error {
+	for _, s := range ss {
+		if hasNewline(s) {
+			return ErrNewline
+		}
+		if strings.IndexFunc(s, badRune) >= 0 {
+			return ErrControl
+		}
+	}
+	return nil
+}
+
+func badRune(r rune) bool {
+	return unicode.IsControl(r) || r == 0x200E || r == 0x200F || (r >= 0x202A && r <= 0x202E) ||
+		(r >= 0x2066 && r <= 0x2069) || r == 0x061C || r == 0xFEFF
 }
 
 func hasNewline(s string) bool {

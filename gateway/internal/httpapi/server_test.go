@@ -128,7 +128,8 @@ func TestWellKnownRoutes(t *testing.T) {
 		if w.Code != 200 || w.Header().Get("Access-Control-Allow-Origin") != "*" {
 			t.Fatalf("%s: %d", u, w.Code)
 		}
-		if !strings.HasPrefix(w.Body.String(), `{"name":"Barkeep"`) {
+		var bare map[string]any
+		if json.Unmarshal(w.Body.Bytes(), &bare) != nil || bare["name"] != "Barkeep" || bare["trust"] != nil {
 			t.Fatalf("%s: not a bare card: %.60s", u, w.Body)
 		}
 	}
