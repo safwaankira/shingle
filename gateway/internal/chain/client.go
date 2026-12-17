@@ -145,6 +145,35 @@ func (c *Client) Status(ctx context.Context) (string, error) {
 	return out.Result.NodeInfo.Network, nil
 }
 
+// LatestHeight returns the node's latest block height from the RPC `status`
+// method.
+func (c *Client) LatestHeight(ctx context.Context) (int64, error) {
+	req := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "status", "params": map[string]any{}}
+	b, _ := json.Marshal(req)
+	body, status, err := c.do(ctx, http.MethodPost, c.RPC, b)
+	if err != nil {
+		return 0, err
+	}
+	if status != http.StatusOK {
+		return 0, fmt.Errorf("rpc: status %d", status)
+	}
+	var out struct {
+		Result struct {
+			SyncInfo struct {
+				Height string `json:"latest_block_height"`
+			} `json:"sync_info"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return 0, fmt.Errorf("rpc: bad status json: %w", err)
+	}
+	h, err := strconv.ParseInt(out.Result.SyncInfo.Height, 10, 64)
+	if err != nil || h <= 0 {
+		return 0, fmt.Errorf("rpc: bad latest_block_height %q", out.Result.SyncInfo.Height)
+	}
+	return h, nil
+}
+
 func (c *Client) abciQuery(ctx context.Context, path, data string) (string, error) {
 	req := map[string]any{
 		"jsonrpc": "2.0", "id": 1, "method": "abci_query",

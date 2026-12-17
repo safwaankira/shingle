@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/safwaankira/shingle/gateway/internal/caps"
 )
@@ -101,5 +103,49 @@ func TestWorstCaseIncludes4kOutput(t *testing.T) {
 	p := NearAI("k")
 	if w := p.WorstCaseNano("", ""); w < MaxOutputTokens*nearAIOutNano {
 		t.Fatalf("worst %d", w)
+	}
+}
+
+func TestPaymentRequiredCoolsDownForAnHour(t *testing.T) {
+	for _, code := range []int{401, 402} {
+		h1, h2 := 0, 0
+		ds := chatServer(t, code, `{"error":{"message":"Insufficient Balance"}}`, &h1, nil)
+		near := chatServer(t, 200, okReply, &h2, nil)
+		var logs strings.Builder
+		now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+		cp, _ := caps.Open(t.TempDir(), nil)
+		c := &ChatClient{Spend: cp, Log: slog.New(slog.NewTextHandler(&logs, nil)), Now: func() time.Time { return now },
+			Providers: []Provider{{Name: "deepseek", BaseURL: ds.URL, Key: "k"}, {Name: "nearai", BaseURL: near.URL, Key: "k2"}}}
+		for i := 0; i < 3; i++ {
+			if _, err := c.Complete(context.Background(), "s", "u"); err != nil {
+				t.Fatalf("%d call %d: %v", code, i, err)
+			}
+			now = now.Add(20 * time.Minute) // calls at +0, +20, +40 min
+		}
+		if h1 != 1 || h2 != 3 {
+			t.Fatalf("%d: provider hits %d / %d", code, h1, h2)
+		}
+		if n := strings.Count(logs.String(), "provider unavailable"); n != 1 {
+			t.Fatalf("%d: logged %d times", code, n)
+		}
+		_, _ = c.Complete(context.Background(), "s", "u") // +60 min: cooldown over
+		if h1 != 2 {
+			t.Fatalf("%d: not retried after the hour (hits %d)", code, h1)
+		}
+	}
+}
+
+func TestServerErrorDoesNotCoolDown(t *testing.T) {
+	h1 := 0
+	ds := chatServer(t, 500, `{}`, &h1, nil)
+	cp, _ := caps.Open(t.TempDir(), nil)
+	c := &ChatClient{Spend: cp, Providers: []Provider{{Name: "deepseek", BaseURL: ds.URL, Key: "k"}}}
+	for i := 0; i < 2; i++ {
+		if _, err := c.Complete(context.Background(), "s", "u"); err == nil {
+			t.Fatal("want error")
+		}
+	}
+	if h1 != 2 {
+		t.Fatalf("hits %d", h1)
 	}
 }

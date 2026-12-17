@@ -341,7 +341,8 @@ func TestCancelTask(t *testing.T) {
 	if r := rpcCall(t, gw, reg, "CancelTask", map[string]any{"id": "104"}); r.Error == nil || r.Error.Code != CodeTaskNotCancel {
 		t.Fatalf("terminal: %+v", r)
 	}
-	if r := rpcCall(t, gw, reg, "CancelTask", map[string]any{"id": "3"}); r.Error == nil || r.Error.Code != CodeUnsupportedOp {
+	if r := rpcCall(t, gw, reg, "CancelTask", map[string]any{"id": "3"}); r.Error == nil || r.Error.Code != CodeUnsupportedOp ||
+		!strings.Contains(r.Error.Message, "not supported for running draft tasks") {
 		t.Fatalf("open: %+v", r)
 	}
 	if r := rpcCall(t, gw, reg, "CancelTask", map[string]any{"id": "99"}); r.Error == nil || r.Error.Code != CodeTaskNotFound {

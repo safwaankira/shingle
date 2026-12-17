@@ -102,7 +102,7 @@ func main() {
 		if os.Getenv("SHINGLE_WORKER") == "1" {
 			w := &worker.Worker{
 				Chain: c, Query: sg, Tx: sg, Registry: c.Registry, Log: log,
-				Model: &worker.ChatClient{Spend: cp, HTTP: &http.Client{}, Providers: []worker.Provider{
+				Model: &worker.ChatClient{Spend: cp, HTTP: &http.Client{}, Log: log, Providers: []worker.Provider{
 					worker.NearAI(nearKey), worker.DeepSeek(deepseekKey),
 				}},
 			}

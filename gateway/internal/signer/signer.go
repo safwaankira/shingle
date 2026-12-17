@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -258,9 +259,104 @@ func (s *Signer) simulate(ctx context.Context, tx []byte) (abci.ResponseDeliverT
 		return dtx, err
 	}
 	if err := amino.Unmarshal(value, &dtx); err != nil {
-		return dtx, fmt.Errorf("signer: bad simulate response: %w", err)
+		// The error is a chain type this binary doesn't register (e.g.
+		// /vm.InvalidPkgPathError: we don't link the Gno VM). Read the
+		// fields by hand so the chain's message still reaches the caller.
+		typ, data, log, gasUsed, ok := decodeDeliverTx(value)
+		if !ok || typ == "" {
+			return dtx, fmt.Errorf("signer: bad simulate response: %w", err)
+		}
+		msg := strings.TrimPrefix(typ, "/")
+		switch {
+		case strings.TrimSpace(log) != "":
+			msg += ": " + firstTrace(log)
+		case len(bytes.TrimSpace(data)) > 0:
+			msg += ": " + firstTrace(string(data))
+		}
+		dtx.Error = abci.StringError(msg)
+		dtx.Log = msg
+		dtx.Data = data
+		dtx.GasUsed = gasUsed
 	}
 	return dtx, nil
+}
+
+// decodeDeliverTx reads an amino-binary ResponseDeliverTx without the type
+// registry: ResponseBase (field 1: Error as Any{1: type_url}, Data 2, Log 4)
+// and GasUsed (field 3).
+func decodeDeliverTx(b []byte) (typ string, data []byte, log string, gasUsed int64, ok bool) {
+	ok = walkFields(b, func(num int, wt int, v []byte, n uint64) bool {
+		switch {
+		case num == 1 && wt == 2:
+			return walkFields(v, func(num int, wt int, v []byte, _ uint64) bool {
+				switch {
+				case num == 1 && wt == 2:
+					return walkFields(v, func(num int, wt int, v []byte, _ uint64) bool {
+						if num == 1 && wt == 2 {
+							typ = string(v)
+						}
+						return true
+					})
+				case num == 2 && wt == 2:
+					data = v
+				case num == 4 && wt == 2:
+					log = string(v)
+				}
+				return true
+			})
+		case num == 3 && wt == 0:
+			gasUsed = int64(n)
+		}
+		return true
+	})
+	return typ, data, log, gasUsed, ok
+}
+
+// walkFields calls fn for each protobuf field in b (varint: n set; bytes: v
+// set). It returns false on malformed input or if fn does.
+func walkFields(b []byte, fn func(num, wireType int, v []byte, n uint64) bool) bool {
+	for len(b) > 0 {
+		key, k := binary.Uvarint(b)
+		if k <= 0 {
+			return false
+		}
+		b = b[k:]
+		num, wt := int(key>>3), int(key&7)
+		switch wt {
+		case 0:
+			n, k := binary.Uvarint(b)
+			if k <= 0 {
+				return false
+			}
+			b = b[k:]
+			if !fn(num, wt, nil, n) {
+				return false
+			}
+		case 1:
+			if len(b) < 8 {
+				return false
+			}
+			b = b[8:]
+		case 2:
+			l, k := binary.Uvarint(b)
+			if k <= 0 || l > uint64(len(b)-k) {
+				return false
+			}
+			v := b[k : k+int(l)]
+			b = b[k+int(l):]
+			if !fn(num, wt, v, 0) {
+				return false
+			}
+		case 5:
+			if len(b) < 4 {
+				return false
+			}
+			b = b[4:]
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // query runs abci_query and returns (Data, Value).

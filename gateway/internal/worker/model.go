@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -34,9 +36,10 @@ const (
 	deepSeekInNano  = 300
 	deepSeekOutNano = 1200
 
-	MaxOutputTokens = 4096
-	ModelTimeout    = 60 * time.Second
-	maxModelBody    = 1 << 20
+	MaxOutputTokens  = 4096
+	ModelTimeout     = 60 * time.Second
+	maxModelBody     = 1 << 20
+	ProviderCooldown = time.Hour // a provider answering 401 or 402 is skipped this long
 )
 
 // Provider is one OpenAI-compatible chat endpoint.
@@ -80,11 +83,53 @@ type Model interface {
 	Complete(ctx context.Context, system, user string) (Reply, error)
 }
 
-// ChatClient calls providers in order until one answers.
+// ChatClient calls providers in order until one answers. A provider that
+// answers HTTP 401 or 402 (bad key, no balance) is marked unavailable for
+// ProviderCooldown and logged once; the next provider is tried.
 type ChatClient struct {
 	Providers []Provider
 	Spend     Spend
 	HTTP      *http.Client
+	Log       *slog.Logger
+	Now       func() time.Time // default time.Now
+
+	mu   sync.Mutex
+	down map[string]time.Time // provider name -> unavailable until
+}
+
+// statusError is a non-200 reply from a provider.
+type statusError struct{ code int }
+
+func (e statusError) Error() string { return fmt.Sprintf("status %d", e.code) }
+
+func (c *ChatClient) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+// available reports whether p is not in its cooldown.
+func (c *ChatClient) available(p Provider) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.now().Before(c.down[p.Name])
+}
+
+// markDown starts p's cooldown and logs it (once per cooldown).
+func (c *ChatClient) markDown(p Provider, code int) {
+	c.mu.Lock()
+	if c.down == nil {
+		c.down = map[string]time.Time{}
+	}
+	until := c.now().Add(ProviderCooldown)
+	c.down[p.Name] = until
+	c.mu.Unlock()
+	log := c.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	log.Warn("model provider unavailable; skipping it for 1 hour", "provider", p.Name, "status", code, "until", until.UTC().Format(time.RFC3339))
 }
 
 // ErrNoProvider means no provider is configured.
@@ -109,12 +154,20 @@ func (c *ChatClient) Complete(ctx context.Context, system, user string) (Reply, 
 		if p.Key == "" {
 			continue
 		}
+		if !c.available(p) {
+			errs = append(errs, p.Name+": unavailable (cooling down after 401/402)")
+			continue
+		}
 		if err := c.Spend.CheckModel(p.WorstCaseNano(system, user)); err != nil {
 			return Reply{}, err
 		}
 		r, err := c.call(ctx, p, system, user)
 		if err == nil {
 			return r, nil
+		}
+		var se statusError
+		if errors.As(err, &se) && (se.code == http.StatusUnauthorized || se.code == http.StatusPaymentRequired) {
+			c.markDown(p, se.code)
 		}
 		errs = append(errs, p.Name+": "+err.Error())
 	}
@@ -162,7 +215,7 @@ func (c *ChatClient) call(ctx context.Context, p Provider, system, user string) 
 		return Reply{}, errors.New("read failed")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return Reply{}, fmt.Errorf("status %d", resp.StatusCode)
+		return Reply{}, statusError{resp.StatusCode}
 	}
 	var out struct {
 		Model   string `json:"model"`

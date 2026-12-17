@@ -14,10 +14,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/safwaankira/shingle/gateway/internal/caps"
 	"github.com/safwaankira/shingle/gateway/internal/chain"
 	"github.com/safwaankira/shingle/gateway/internal/signer"
 )
@@ -27,6 +29,10 @@ const (
 	Interval          = 30 * time.Second
 	DraftCardSkill    = "draft_card"
 	StateSubmitted    = "TASK_STATE_SUBMITTED"
+	StateWorking      = "TASK_STATE_WORKING"
+	StaleAfter        = 10 * time.Minute // a WORKING task untouched this long is stale
+	BlockTime         = 5 * time.Second  // approximate block time, to turn StaleAfter into heights
+	AdminTag          = "Admin only: "   // prefix on skill descriptions when only admin functions exist
 	maxSourceBytes    = 40 << 10
 	maxPackageDoc     = 2000
 	maxSkills         = 32
@@ -49,7 +55,7 @@ You get a realm's path, its callable functions (from gnoweb $help&json) and its 
 Reply with STRICT JSON only, exactly this shape:
 {"name": string, "description": string, "skills": [{"id": string, "kind": "read"|"write", "function": string, "params": [{"name": string, "type": string}], "description": string}]}
 Rules:
-- One skill per exported, callable function that an ordinary user would use. Leave out admin, moderator, owner-only and internal helper functions.
+- One skill per exported, callable function that an ordinary user would use. Leave out internal helper functions. Admin functions were already removed in code; if every listed function is tagged "admin", include them and say plainly that they are admin actions.
 - "function" must be copied exactly from the functions list. Never invent functions.
 - "kind" is "write" if and only if the function is crossing (crossing: true); otherwise "read".
 - "params" must copy the function's params exactly: same names, same types, same order. Use [] for none.
@@ -64,6 +70,12 @@ Rules:
 type Reader interface {
 	QEval(ctx context.Context, pkgPath, expr string) (string, error)
 	HelpJSON(ctx context.Context, pkgPath string) (chain.HelpDoc, error)
+	LatestHeight(ctx context.Context) (int64, error)
+}
+
+// TaskLister is what ListTasks needs.
+type TaskLister interface {
+	QEval(ctx context.Context, pkgPath, expr string) (string, error)
 }
 
 // Querier runs raw abci queries such as vm/qfile (signer.Signer).
@@ -85,6 +97,11 @@ type Worker struct {
 	Registry string
 	Interval time.Duration
 	Log      *slog.Logger
+	Now      func() time.Time // default time.Now
+
+	mu      sync.Mutex
+	retried map[uint64]bool  // stale WORKING tasks already retried once (in memory)
+	failDay map[uint64]int64 // stale task whose FailTask hit a cap: UTC day to try again
 }
 
 // Task is the registry's TaskJSON shape.
@@ -127,7 +144,7 @@ func (w *Worker) log() *slog.Logger {
 }
 
 // ListTasks reads the registry's newest tasks.
-func ListTasks(ctx context.Context, r Reader, registry string, offset, limit int) ([]Task, error) {
+func ListTasks(ctx context.Context, r TaskLister, registry string, offset, limit int) ([]Task, error) {
 	out, err := r.QEval(ctx, registry, fmt.Sprintf("ListTasksJSON(%d, %d)", offset, limit))
 	if err != nil {
 		return nil, err
@@ -143,27 +160,100 @@ func ListTasks(ctx context.Context, r Reader, registry string, offset, limit int
 	return ts, nil
 }
 
-// Once handles every SUBMITTED draft_card task, oldest first, one at a time.
-// It stops at the first task that could not be settled (e.g. a cap), so it is
+// Once first recovers stale WORKING draft_card tasks (see recoverStale),
+// then handles every SUBMITTED one, oldest first, one at a time. It stops at
+// the first SUBMITTED task that could not be settled (e.g. a cap), so it is
 // retried on the next pass.
 func (w *Worker) Once(ctx context.Context) error {
 	ts, err := ListTasks(ctx, w.Chain, w.Registry, 0, listLimit)
 	if err != nil {
 		return fmt.Errorf("list tasks: %w", err)
 	}
-	var todo []Task
+	var todo, working []Task
 	for _, t := range ts {
-		if t.State == StateSubmitted && t.Skill == DraftCardSkill {
+		if t.Skill != DraftCardSkill {
+			continue
+		}
+		switch t.State {
+		case StateSubmitted:
 			todo = append(todo, t)
+		case StateWorking:
+			working = append(working, t)
 		}
 	}
 	sort.Slice(todo, func(i, j int) bool { return todo[i].ID < todo[j].ID })
+	sort.Slice(working, func(i, j int) bool { return working[i].ID < working[j].ID })
+	if len(working) > 0 {
+		w.recoverStale(ctx, working)
+	}
 	for _, t := range todo {
 		if err := w.Handle(ctx, t); err != nil {
 			return fmt.Errorf("task %d: %w", t.ID, err)
 		}
 	}
 	return nil
+}
+
+func (w *Worker) now() time.Time {
+	if w.Now != nil {
+		return w.Now()
+	}
+	return time.Now()
+}
+
+func utcDay(t time.Time) int64 { return t.UTC().Unix() / 86400 }
+
+// recoverStale handles WORKING draft_card tasks whose last update is at
+// least StaleAfter old (by block height, ~BlockTime per block). Only the
+// registry's operator can ClaimTask, and the worker only starts when this key
+// is that operator, so a WORKING task was claimed by this operator (or one it
+// replaced). A stale task is drafted again once; if that does not settle it,
+// it is failed. If FailTask is refused by a cap, it is logged and tried again
+// on the next UTC day.
+func (w *Worker) recoverStale(ctx context.Context, working []Task) {
+	height, err := w.Chain.LatestHeight(ctx)
+	if err != nil {
+		w.log().Warn("stale check: no chain height", "err", err)
+		return
+	}
+	staleBlocks := int64(StaleAfter / BlockTime)
+	today := utcDay(w.now())
+	for _, t := range working {
+		if height-t.UpdatedHeight < staleBlocks {
+			continue
+		}
+		log := w.log().With("task", t.ID)
+		id := strconv.FormatUint(t.ID, 10)
+		w.mu.Lock()
+		if w.retried == nil {
+			w.retried, w.failDay = map[uint64]bool{}, map[uint64]int64{}
+		}
+		retried, wait := w.retried[t.ID], w.failDay[t.ID]
+		if !retried {
+			w.retried[t.ID] = true
+		}
+		w.mu.Unlock()
+		if wait > today {
+			continue
+		}
+		if !retried {
+			log.Info("stale WORKING task; retrying once", "updatedHeight", t.UpdatedHeight, "height", height)
+			help, err := w.Chain.HelpJSON(ctx, t.Input)
+			if err == nil {
+				if err = w.draft(ctx, log, id, t.Input, help); err == nil {
+					continue
+				}
+			}
+			log.Warn("stale task retry did not settle it; failing", "err", err)
+		}
+		err := w.send(ctx, log, "FailTask", id, "worker stopped mid-draft; retry did not finish")
+		if errors.Is(err, caps.ErrCap) {
+			w.mu.Lock()
+			w.failDay[t.ID] = today + 1
+			w.mu.Unlock()
+			log.Warn("FailTask refused by a cap; trying again next UTC day", "err", err)
+		}
+	}
 }
 
 // Handle runs one SUBMITTED task to a terminal state.
@@ -188,8 +278,21 @@ func (w *Worker) Handle(ctx context.Context, t Task) error {
 	if err := w.send(ctx, log, "ClaimTask", id); err != nil {
 		return err
 	}
+	return w.draft(ctx, log, id, realm, help)
+}
 
-	user, err := w.userMessage(ctx, realm, help)
+// draft runs a claimed (WORKING) task: model, validation, then CompleteDraft
+// or FailTask. It returns an error only when the final tx failed.
+func (w *Worker) draft(ctx context.Context, log *slog.Logger, id, realm string, help chain.HelpDoc) error {
+	fns, adminOnly := UserFunctions(help)
+	if dropped := len(help.Functions) - len(fns); dropped > 0 {
+		log.Info("admin functions dropped before the model", "dropped", dropped, "kept", len(fns))
+	}
+	if adminOnly {
+		log.Info("only admin functions; keeping them, tagged admin", "functions", len(fns))
+	}
+
+	user, err := w.userMessage(ctx, realm, fns, adminOnly)
 	if err != nil {
 		log.Warn("reading realm failed", "err", err)
 		return w.send(ctx, log, "FailTask", id, "could not read the realm source")
@@ -248,6 +351,36 @@ func reason(s string) string {
 	return s[:cut]
 }
 
+// AdminPrefixes mark admin/moderator functions. They are dropped in code
+// before the model sees the function list, and again in Validate: rules
+// decide, the model only explains.
+var AdminPrefixes = []string{"Admin", "Mod", "Set", "Init", "Upgrade", "Owner", "Pause", "Unpause"}
+
+// IsAdminFunc reports whether name starts with one of AdminPrefixes.
+func IsAdminFunc(name string) bool {
+	for _, p := range AdminPrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// UserFunctions returns the realm's functions without admin ones. If that
+// would leave none, it returns all of them and adminOnly = true: they are
+// kept, and every skill is tagged admin.
+func UserFunctions(help chain.HelpDoc) (fns []chain.HelpFunc, adminOnly bool) {
+	for _, f := range help.Functions {
+		if !IsAdminFunc(f.Name) {
+			fns = append(fns, f)
+		}
+	}
+	if len(fns) == 0 && len(help.Functions) > 0 {
+		return help.Functions, true
+	}
+	return fns, false
+}
+
 // helpFunc is the compact function view given to the model.
 type helpFunc struct {
 	Name     string            `json:"name"`
@@ -255,12 +388,17 @@ type helpFunc struct {
 	Params   []chain.HelpParam `json:"params"`
 	Results  []chain.HelpParam `json:"results,omitempty"`
 	Doc      string            `json:"doc,omitempty"`
+	Tags     []string          `json:"tags,omitempty"`
 }
 
-func (w *Worker) userMessage(ctx context.Context, realm string, help chain.HelpDoc) (string, error) {
-	fns := make([]helpFunc, 0, len(help.Functions))
-	for _, f := range help.Functions {
-		fns = append(fns, helpFunc{f.Name, f.Crossing, f.Params, f.Results, f.Doc})
+func (w *Worker) userMessage(ctx context.Context, realm string, funcs []chain.HelpFunc, adminOnly bool) (string, error) {
+	fns := make([]helpFunc, 0, len(funcs))
+	for _, f := range funcs {
+		hf := helpFunc{Name: f.Name, Crossing: f.Crossing, Params: f.Params, Results: f.Results, Doc: f.Doc}
+		if adminOnly {
+			hf.Tags = []string{"admin"}
+		}
+		fns = append(fns, hf)
 	}
 	fj, _ := json.Marshal(fns)
 
@@ -346,7 +484,10 @@ type DraftParam struct {
 var skillIDRe = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 // Validate parses the model's reply and checks it against the realm's real
-// functions. It returns every problem found (empty = valid).
+// functions. Admin functions (IsAdminFunc) are refused unless the realm has
+// nothing else; then every skill's description gets the AdminTag prefix (in
+// code, before the length checks). It returns every problem found (empty =
+// valid).
 func Validate(text string, help chain.HelpDoc) (Draft, []string) {
 	var d Draft
 	dec := json.NewDecoder(strings.NewReader(strings.TrimSpace(stripFence(text))))
@@ -360,9 +501,14 @@ func Validate(text string, help chain.HelpDoc) (Draft, []string) {
 	checkText(&errs, "name", d.Name, maxCardName, 0)
 	checkText(&errs, "description", d.Description, maxCardDesc, 0)
 
+	allowed, adminOnly := UserFunctions(help)
 	fns := map[string]chain.HelpFunc{}
-	for _, f := range help.Functions {
+	for _, f := range allowed {
 		fns[f.Name] = f
+	}
+	all := map[string]bool{}
+	for _, f := range help.Functions {
+		all[f.Name] = true
 	}
 	switch {
 	case len(d.Skills) == 0:
@@ -381,9 +527,17 @@ func Validate(text string, help chain.HelpDoc) (Draft, []string) {
 		}
 		ids[s.ID] = true
 		f, ok := fns[s.Function]
+		if !ok && all[s.Function] {
+			add("%s: function %s is an admin function; leave it out", at, s.Function)
+			continue
+		}
 		if !ok {
 			add("%s: function %q does not exist in this realm", at, clip(s.Function, 40))
 			continue
+		}
+		if adminOnly && !strings.HasPrefix(s.Description, AdminTag) {
+			s.Description = AdminTag + s.Description
+			d.Skills[i].Description = s.Description
 		}
 		if used[s.Function] {
 			add("%s: function %s has more than one skill", at, s.Function)

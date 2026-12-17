@@ -3,11 +3,15 @@ package worker
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/safwaankira/shingle/gateway/internal/caps"
 	"github.com/safwaankira/shingle/gateway/internal/chain"
 	"github.com/safwaankira/shingle/gateway/internal/signer"
 )
@@ -15,9 +19,12 @@ import (
 const reg = "gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0"
 
 type fakeChain struct {
-	tasks []Task
-	help  map[string]chain.HelpDoc
+	tasks  []Task
+	help   map[string]chain.HelpDoc
+	height int64
 }
+
+func (f *fakeChain) LatestHeight(ctx context.Context) (int64, error) { return f.height, nil }
 
 func (f *fakeChain) QEval(ctx context.Context, pkg, expr string) (string, error) {
 	b, _ := json.Marshal(f.tasks)
@@ -51,10 +58,16 @@ type call struct {
 	args []string
 }
 
-type fakeTx struct{ calls []call }
+type fakeTx struct {
+	calls []call
+	fail  map[string]error // per function
+}
 
 func (t *fakeTx) Call(ctx context.Context, fn string, args ...string) (signer.Result, error) {
 	t.calls = append(t.calls, call{fn, args})
+	if err := t.fail[fn]; err != nil {
+		return signer.Result{}, err
+	}
 	return signer.Result{Hash: "h" + strconv.Itoa(len(t.calls)), Height: 1}, nil
 }
 
@@ -89,8 +102,8 @@ const validBlog = `{"name":"Gno.land blog","description":"The official Gno.land 
  {"id":"post_exists","kind":"read","function":"PostExists","params":[{"name":"slug","type":"string"}],"description":"Check whether a post with this slug exists."}]}`
 
 func setup(t *testing.T, model *fakeModel, tasks ...Task) (*Worker, *fakeTx, *fakeQuery) {
-	fc := &fakeChain{tasks: tasks, help: map[string]chain.HelpDoc{"gno.land/r/gnoland/blog": blogHelp(t)}}
-	tx := &fakeTx{}
+	fc := &fakeChain{tasks: tasks, help: map[string]chain.HelpDoc{"gno.land/r/gnoland/blog": blogHelp(t)}, height: 5000}
+	tx := &fakeTx{fail: map[string]error{}}
 	q := &fakeQuery{}
 	return &Worker{Chain: fc, Query: q, Tx: tx, Model: model, Registry: reg}, tx, q
 }
@@ -224,5 +237,149 @@ func TestValidateCountAndSpecCaps(t *testing.T) {
 	_, errs = Validate(in, h)
 	if len(errs) != 1 || !strings.Contains(errs[0], "card too long") {
 		t.Fatalf("spec cap: %v", errs)
+	}
+}
+
+func TestIsAdminFunc(t *testing.T) {
+	for _, n := range []string{"AdminSetInPause", "ModAddPost", "SetFee", "Init", "UpgradeTo", "OwnerWithdraw", "Pause", "Unpause"} {
+		if !IsAdminFunc(n) {
+			t.Errorf("%s: not admin", n)
+		}
+	}
+	for _, n := range []string{"AddComment", "PostExists", "Render", "Transfer", "BalanceOf", "GetOwner"} {
+		if IsAdminFunc(n) {
+			t.Errorf("%s: admin", n)
+		}
+	}
+}
+
+// The blog realm has 15 functions; the 10 Admin*/Mod* ones never reach the model.
+func TestAdminFunctionsDroppedBeforeModel(t *testing.T) {
+	m := &fakeModel{replies: []string{validBlog}}
+	w, tx, _ := setup(t, m, task(9, "gno.land/r/gnoland/blog", StateSubmitted))
+	if err := w.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	p := m.prompts[0]
+	fl := p[strings.Index(p, "Callable functions"):strings.Index(p, "<untrusted_package_doc>")]
+	for _, n := range []string{"AdminAddModerator", "AdminSetInPause", "ModAddPost", "ModDelComment"} {
+		if strings.Contains(fl, `"`+n+`"`) {
+			t.Errorf("%s given to the model", n)
+		}
+	}
+	if !strings.Contains(fl, `"AddComment"`) || !strings.Contains(fl, `"PostExists"`) || strings.Contains(fl, `"tags":[`) {
+		t.Fatalf("function list %.600s", fl)
+	}
+	if tx.calls[len(tx.calls)-1].fn != "CompleteDraft" {
+		t.Fatalf("calls %+v", tx.calls)
+	}
+}
+
+func TestValidateRefusesAdminFunction(t *testing.T) {
+	h := blogHelp(t)
+	in := strings.Replace(validBlog,
+		`{"id":"post_exists","kind":"read","function":"PostExists","params":[{"name":"slug","type":"string"}],"description":"Check whether a post with this slug exists."}`,
+		`{"id":"pause","kind":"write","function":"AdminSetInPause","params":[{"name":"enabled","type":"bool"}],"description":"Pause the blog."}`, 1)
+	_, errs := Validate(in, h)
+	if len(errs) != 1 || !strings.Contains(errs[0], "AdminSetInPause is an admin function") {
+		t.Fatalf("errs %v", errs)
+	}
+}
+
+func TestAdminOnlyRealmKeptAndTagged(t *testing.T) {
+	h := chain.HelpDoc{Functions: []chain.HelpFunc{
+		{Name: "AdminSetFee", Crossing: true, Params: []chain.HelpParam{{Name: "fee", Type: "int64"}}},
+		{Name: "ModList", Crossing: false, Params: []chain.HelpParam{}},
+	}}
+	fns, adminOnly := UserFunctions(h)
+	if !adminOnly || len(fns) != 2 {
+		t.Fatalf("UserFunctions = %d, %v", len(fns), adminOnly)
+	}
+	reply := `{"name":"Fees","description":"Fee settings.","skills":[
+ {"id":"admin_set_fee","kind":"write","function":"AdminSetFee","params":[{"name":"fee","type":"int64"}],"description":"Set the fee."},
+ {"id":"mod_list","kind":"read","function":"ModList","params":[],"description":"Admin only: list moderators."}]}`
+	d, errs := Validate(reply, h)
+	if len(errs) != 0 {
+		t.Fatalf("errs %v", errs)
+	}
+	want := "admin_set_fee\twrite\tAdminSetFee\tfee:int64\tAdmin only: Set the fee.\n" +
+		"mod_list\tread\tModList\t-\tAdmin only: list moderators."
+	if d.Spec() != want {
+		t.Fatalf("spec %q", d.Spec())
+	}
+
+	m := &fakeModel{replies: []string{reply}}
+	w, tx, _ := setup(t, m, task(4, "gno.land/r/x/fees", StateSubmitted))
+	w.Chain.(*fakeChain).help["gno.land/r/x/fees"] = h
+	if err := w.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(m.prompts[0], `"tags":["admin"]`) {
+		t.Fatal("admin tag not given to the model")
+	}
+	last := tx.calls[len(tx.calls)-1]
+	if last.fn != "CompleteDraft" || last.args[3] != want {
+		t.Fatalf("calls %+v", tx.calls)
+	}
+}
+
+func staleTask(id uint64, updated int64) Task {
+	t := task(id, "gno.land/r/gnoland/blog", StateWorking)
+	t.UpdatedHeight = updated
+	return t
+}
+
+func TestStaleWorkingRetriedOnceThenFailed(t *testing.T) {
+	m := &fakeModel{replies: []string{validBlog}}
+	// height 5000: task 7 untouched for 120 blocks (10 min at 5 s), task 8 for 119.
+	w, tx, _ := setup(t, m, staleTask(7, 5000-120), staleTask(8, 5000-119))
+	if err := w.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(tx.calls) != 1 || tx.calls[0].fn != "CompleteDraft" || tx.calls[0].args[0] != "7" || len(m.prompts) != 1 {
+		t.Fatalf("pass 1 calls %+v", tx.calls)
+	}
+	// Still WORKING on the next pass (say the completion never landed): fail it.
+	if err := w.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(tx.calls) != 2 || tx.calls[1].fn != "FailTask" || tx.calls[1].args[0] != "7" || len(m.prompts) != 1 {
+		t.Fatalf("pass 2 calls %+v", tx.calls)
+	}
+}
+
+func TestStaleRetryErrorFailsAtOnce(t *testing.T) {
+	m := &fakeModel{replies: []string{validBlog}}
+	w, tx, _ := setup(t, m, staleTask(7, 1))
+	tx.fail["CompleteDraft"] = errors.New("signer: rpc broadcast_tx_commit: timeout")
+	if err := w.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(tx.calls) != 2 || tx.calls[0].fn != "CompleteDraft" || tx.calls[1].fn != "FailTask" {
+		t.Fatalf("calls %+v", tx.calls)
+	}
+}
+
+func TestStaleFailTaskCapRetriesNextUTCDay(t *testing.T) {
+	m := &fakeModel{replies: []string{validBlog}}
+	w, tx, _ := setup(t, m, staleTask(7, 1))
+	now := time.Date(2026, 12, 17, 23, 0, 0, 0, time.UTC)
+	w.Now = func() time.Time { return now }
+	capErr := fmt.Errorf("%w: 60 operator txs per UTC day", caps.ErrCap)
+	tx.fail["CompleteDraft"], tx.fail["FailTask"] = capErr, capErr
+	_ = w.Once(context.Background())
+	if len(tx.calls) != 2 || tx.calls[1].fn != "FailTask" {
+		t.Fatalf("pass 1 calls %+v", tx.calls)
+	}
+	now = now.Add(30 * time.Minute) // same UTC day
+	_ = w.Once(context.Background())
+	if len(tx.calls) != 2 {
+		t.Fatalf("retried on the same UTC day: %+v", tx.calls)
+	}
+	now = now.Add(time.Hour) // 00:30 next day
+	delete(tx.fail, "FailTask")
+	_ = w.Once(context.Background())
+	if len(tx.calls) != 3 || tx.calls[2].fn != "FailTask" || tx.calls[2].args[0] != "7" {
+		t.Fatalf("next day calls %+v", tx.calls)
 	}
 }

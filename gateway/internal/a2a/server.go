@@ -10,6 +10,14 @@
 // For the Shingle registry realm only, the async skill draft_card sends
 // RequestDraft with the operator key; the Task id is the on-chain task id and
 // GetTask/ListTasks read the registry's tasks.
+//
+// CancelTask is not supported for draft_card tasks that are still running
+// (SUBMITTED or WORKING): the operator key's allow-list is kept strict
+// (RequestDraft, ClaimTask, CompleteDraft, FailTask, RejectTask) and does not
+// include the registry's CancelTask. Such a call returns
+// UnsupportedOperationError (-32004); a task in a terminal state returns
+// TaskNotCancelableError (-32002). Stale WORKING tasks are settled by the
+// worker instead (retried once, then failed).
 package a2a
 
 import (
@@ -474,9 +482,9 @@ func (h *Handler) cancelTask(ctx context.Context, realm string, raw json.RawMess
 		return nil, &rpcError{CodeTaskNotCancel, "task is in a terminal state (" + t.Status.State + ")"}
 	}
 	// The operator key may only sign RequestDraft, ClaimTask, CompleteDraft,
-	// FailTask and RejectTask (signer allow-list), so the registry's
-	// CancelTask can't be called from here.
-	return nil, &rpcError{CodeUnsupportedOp, "cancel is not supported: this gateway's operator key is not allowed to call CancelTask"}
+	// FailTask and RejectTask (signer allow-list, kept strict on purpose), so
+	// the registry's CancelTask can't be called from here. See package doc.
+	return nil, &rpcError{CodeUnsupportedOp, "CancelTask is not supported for running draft tasks: the operator key is not allowed to call CancelTask; the worker settles every task (stale ones are retried once, then failed)"}
 }
 
 type listParams struct {

@@ -14,11 +14,13 @@ import (
 	"time"
 )
 
-// Limits (SPEC decision 2 and 8; T07 brief).
+// Limits (SPEC decision 2 and 8; T07 and T07-fix briefs). One draft costs
+// about 1.44 GNOT (fees + storage deposit for RequestDraft, ClaimTask and
+// CompleteDraft), so six drafts' worth of GNOT fits in one day.
 const (
 	DraftsPerDay     = 5             // RequestDraft calls per UTC day (mirrors the realm)
 	OperatorTxPerDay = 60            // all operator txs per UTC day
-	UgnotPerDay      = 3_000_000     // fee + storage deposit per UTC day (3 GNOT)
+	UgnotPerDay      = 10_000_000    // fee + storage deposit per UTC day (10 GNOT)
 	ModelNanoUSD     = 1_000_000_000 // $1.00 lifetime of the state file, in nano-USD
 	DraftsPerIPHour  = 10
 	maxIPs           = 10000

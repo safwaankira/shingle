@@ -1,0 +1,19 @@
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "response": {
+      "ResponseBase": {
+        "Error": null,
+        "Data": null,
+        "Events": null,
+        "Log": "",
+        "Info": ""
+      },
+      "Key": null,
+      "Value": "ChsKGQoXL3ZtLkludmFsaWRQa2dQYXRoRXJyb3I=",
+      "Proof": null,
+      "Height": "0"
+    }
+  }
+}

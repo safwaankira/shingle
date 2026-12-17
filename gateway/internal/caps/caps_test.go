@@ -50,6 +50,23 @@ func TestOperatorTxBoundary(t *testing.T) {
 	}
 }
 
+// The coordinator's numbers: 60 operator txs, 10 GNOT, 5 draft requests per
+// UTC day; six drafts at ~1.44 GNOT each (3 txs each) fit in the GNOT and tx caps.
+func TestCapValues(t *testing.T) {
+	if OperatorTxPerDay != 60 || UgnotPerDay != 10_000_000 || DraftsPerDay != 5 || ModelNanoUSD != 1_000_000_000 {
+		t.Fatalf("caps %d tx, %d ugnot, %d drafts, %d nano-USD", OperatorTxPerDay, UgnotPerDay, DraftsPerDay, ModelNanoUSD)
+	}
+	c := open(t, t.TempDir(), start())
+	for i := 0; i < 6*3; i++ {
+		if err := c.SpendOperatorTx(false, 1_440_000/3); err != nil {
+			t.Fatalf("tx %d of six drafts: %v", i+1, err)
+		}
+	}
+	if st := c.Snapshot(); st.Ugnot != 6*1_440_000 || st.OperatorTxs != 18 {
+		t.Fatalf("state %+v", st)
+	}
+}
+
 func TestUgnotBoundaryAndRefund(t *testing.T) {
 	c := open(t, t.TempDir(), start())
 	if err := c.SpendOperatorTx(false, UgnotPerDay-10); err != nil {

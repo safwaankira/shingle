@@ -3,11 +3,13 @@ package signer
 import (
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -39,6 +41,7 @@ type fakeRPC struct {
 	gasUsed    int64
 	deposit    int64
 	simFail    bool
+	simRaw     []byte // whole recorded RPC response for .app/simulate
 	returnData string
 	seq        uint64
 }
@@ -66,6 +69,10 @@ func (f *fakeRPC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeQuery(w, []byte(`{"gas":"1000","price":"1ugnot"}`), nil)
 	case req.Method == "abci_query" && req.Params.Path == ".app/simulate":
 		f.checkTx(req.Params.Data)
+		if f.simRaw != nil {
+			_, _ = w.Write(f.simRaw)
+			return
+		}
 		var dtx abci.ResponseDeliverTx
 		dtx.GasUsed = f.gasUsed
 		if f.simFail {
@@ -243,5 +250,69 @@ func TestSimulationFailureBlocksBroadcast(t *testing.T) {
 	}
 	if len(f.broadcasts) != 0 || len(b.reserve) != 0 {
 		t.Fatal("broadcast or reservation after failed simulation")
+	}
+}
+
+// Recorded on onyx-1 (simulate only, nothing broadcast): a MsgCall whose pkg
+// path fails validation returns a /vm.InvalidPkgPathError, a type this binary
+// doesn't register. It used to surface as "bad simulate response".
+func TestSimulationChainErrorTypeFromFixture(t *testing.T) {
+	s, f, b := newTest(t)
+	raw, err := os.ReadFile("../../testdata/simulate_badpath_onyx.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.simRaw = raw
+	_, err = s.Call(context.Background(), "ClaimTask", "1")
+	if err == nil || !strings.Contains(err.Error(), "ClaimTask simulation failed: vm.InvalidPkgPathError") ||
+		strings.Contains(err.Error(), "bad simulate response") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.broadcasts) != 0 || len(b.reserve) != 0 {
+		t.Fatal("broadcast or reservation after failed simulation")
+	}
+}
+
+// Recorded on onyx-1: ClaimTask on a task that doesn't exist panics in the realm.
+func TestSimulationRealmPanicFromFixture(t *testing.T) {
+	s, f, _ := newTest(t)
+	raw, err := os.ReadFile("../../testdata/simulate_claim_missing_onyx.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.simRaw = raw
+	_, err = s.Call(context.Background(), "ClaimTask", "999999")
+	if err == nil || !strings.HasSuffix(err.Error(), "simulation failed: VM panic: shingle: task 999999 not found") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.broadcasts) != 0 {
+		t.Fatal("broadcast after failed simulation")
+	}
+}
+
+func TestDecodeDeliverTxUnknownTypeWithLog(t *testing.T) {
+	field := func(num int, v []byte) []byte {
+		out := binary.AppendUvarint(nil, uint64(num<<3|2))
+		out = binary.AppendUvarint(out, uint64(len(v)))
+		return append(out, v...)
+	}
+	anyErr := field(1, []byte("/vm.TypeCheckError"))
+	base := append(field(1, anyErr), field(4, []byte("Msg Traces:\n    0  x.go:1 - main.gno:3: undefined: foo\nStacktrace: ..."))...)
+	value := field(1, base)
+	value = append(value, binary.AppendUvarint(binary.AppendUvarint(nil, 3<<3|0), 4242)...)
+
+	s, f, _ := newTest(t)
+	resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"response": map[string]any{
+		"ResponseBase": map[string]any{"Error": nil}, "Value": value}}})
+	f.simRaw = resp
+	_, err := s.Call(context.Background(), "ClaimTask", "1")
+	if err == nil || !strings.HasSuffix(err.Error(), "simulation failed: vm.TypeCheckError: main.gno:3: undefined: foo") {
+		t.Fatalf("err = %v", err)
+	}
+	if typ, _, _, gas, ok := decodeDeliverTx(value); !ok || typ != "/vm.TypeCheckError" || gas != 4242 {
+		t.Fatalf("decode %q %d %v", typ, gas, ok)
+	}
+	if _, _, _, _, ok := decodeDeliverTx([]byte{0x0a, 0x7f, 0x01}); ok {
+		t.Fatal("truncated input accepted")
 	}
 }

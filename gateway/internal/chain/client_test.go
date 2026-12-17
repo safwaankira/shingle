@@ -209,3 +209,12 @@ func TestStatus(t *testing.T) {
 		t.Fatalf("got %q %v", n, err)
 	}
 }
+
+func TestLatestHeight(t *testing.T) {
+	srv := rpcServer(t, map[string]string{"status": "status_mainnet.json"}, nil)
+	defer srv.Close()
+	h, err := (&Client{RPC: srv.URL}).LatestHeight(context.Background())
+	if err != nil || h != 2330889 {
+		t.Fatalf("got %d %v", h, err)
+	}
+}
