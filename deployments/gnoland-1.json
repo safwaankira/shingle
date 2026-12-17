@@ -1,0 +1,35 @@
+{
+  "network": "gnoland-1",
+  "chainId": "gnoland-1",
+  "rpc": "https://rpc.gno.land",
+  "packages": [
+    {
+      "path": "gno.land/p/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0",
+      "txHash": "zphCzRMMBTcJPl6UP9aL+MngPUlG/XM27jx5ubMD7Ds=",
+      "height": 2336877,
+      "gasUsed": 72209399,
+      "deposit": "storage: 24302, deposit: 2430200",
+      "status": "live"
+    },
+    {
+      "path": "gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/v0",
+      "txHash": "URM2M/LZ3Q3gHxDxeVQ8/dlqWtws6DNU6jyU13O52aY=",
+      "height": 2337818,
+      "gasUsed": 105318155,
+      "deposit": "storage: 74767, deposit: 7476700",
+      "status": "live"
+    },
+    {
+      "path": "gno.land/r/g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9/shingle/barkeep/v0",
+      "txHash": "qSE9lI7c6vW5hxOoDc6KP76snkKXJoiW/nWwGASruIY=",
+      "height": 2338973,
+      "gasUsed": 21405497,
+      "deposit": "storage: 25891, deposit: 2589100",
+      "status": "live"
+    }
+  ],
+  "gitCommit": "ee6a7c6cbc889edc53e69bf7c4e4ec6536cc8b49",
+  "date": "2026-12-17T03:50:00Z",
+  "note": "p/ and r/ tx details recovered from rpc block + block_results at their heights; barkeep sent by scripts/deploy.sh, approved by gpao about 55 min after submission. deposit = vm/qstorage once live.",
+  "gnoweb": "https://gno.land"
+}

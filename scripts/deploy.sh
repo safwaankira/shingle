@@ -25,6 +25,9 @@ KEYHOME="$HOME/gnome-tavern/gnokey-home"
 ADDR="g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9"
 POLL_SECS=10
 POLL_MAX=60 # 60 x 10 s = 10 min
+if [ "$NETWORK" = "gnoland-1" ]; then
+  POLL_MAX=540 # 90 min: mainnet gpao approval took ~1 h per package
+fi
 PKGS=(
   "gno.land/p/$ADDR/shingle/v0|gno/p/shingle/v0"
   "gno.land/r/$ADDR/shingle/v0|gno/r/shingle/v0"
@@ -135,7 +138,7 @@ for entry in "${PKGS[@]}"; do
     fi
     n=$((n + 1))
     if [ "$n" -gt "$POLL_MAX" ]; then
-      echo "timed out after 10 min waiting for $path to go live (status: $status)" >&2
+      echo "timed out after $((POLL_MAX * POLL_SECS / 60)) min waiting for $path to go live (status: $status)" >&2
       exit 1
     fi
     echo "status $status, waiting ${POLL_SECS}s ($n/$POLL_MAX)"
