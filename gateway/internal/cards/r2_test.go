@@ -95,16 +95,11 @@ func serveOwnCard(t *testing.T, f *fake, m map[string]any) {
 	f.web[strings.TrimPrefix(barkeep, "gno.land")+"$help&json"] = "help_barkeep_dev.json"
 }
 
-// R2 finding 6: a realm card must point at this gateway over https and bind
-// the requested path; otherwise it is not served as VERIFIED.
+// R2 finding 6: a realm card must bind the requested path; otherwise it is
+// not served as VERIFIED. (Bad interface URLs are dropped since R3: see
+// TestEveryInterfaceChecked.)
 func TestOwnCardURLAndPathChecked(t *testing.T) {
 	for name, mut := range map[string]func(m map[string]any){
-		"http url": func(m map[string]any) {
-			m["supportedInterfaces"].([]any)[0].(map[string]any)["url"] = "http://shingle-tavern.fly.dev/a2a/x"
-		},
-		"foreign host": func(m map[string]any) {
-			m["supportedInterfaces"].([]any)[0].(map[string]any)["url"] = "https://evil.example/a2a/x"
-		},
 		"other path": func(m map[string]any) {
 			m["capabilities"].(map[string]any)["extensions"].([]any)[0].(map[string]any)["params"].(map[string]any)["realmPath"] = "gno.land/r/gnoland/wugnot"
 		},

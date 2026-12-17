@@ -6,6 +6,15 @@ import (
 	"net/url"
 	"strings"
 	"unicode"
+	"unicode/utf8"
+)
+
+// Skill shape limits (the same as the Gno package p/shingle/v0).
+const (
+	maxSkills           = 32
+	maxSkillID          = 64
+	maxSkillName        = 100
+	maxSkillDescription = 300
 )
 
 // SanitizeText removes control characters (keeping \n and \t when
@@ -40,8 +49,12 @@ func IsBidiOrFormat(r rune) bool {
 
 // sanitizeCard checks and rewrites a card before it is served:
 //   - it must pass ValidCardJSON;
-//   - supportedInterfaces[0].url must be https on the gateway's own host; a
-//     card with no interface URL gets the gateway's /a2a/<path> URL;
+//   - every supportedInterfaces entry must be an object whose url is https,
+//     on the gateway's own host, with path /a2a/<realmPath> (no user, query
+//     or fragment); an empty url is set to that URL; other entries are
+//     dropped, and a card left with none gets the gateway's interface;
+//   - every skill must be an object with non-empty string id, name and
+//     description within the package's length caps (at most 32 skills);
 //   - every Shingle Gno extension must bind realmPath to the requested path;
 //   - every string value goes through SanitizeText.
 func sanitizeCard(s, realmPath, publicURL string) ([]byte, bool) {
@@ -59,23 +72,36 @@ func sanitizeCard(s, realmPath, publicURL string) ([]byte, bool) {
 		return nil, false
 	}
 	own := strings.TrimRight(publicURL, "/") + "/a2a/" + realmPath
+	ownPath := strings.TrimRight(base.Path, "/") + "/a2a/" + realmPath
 	ifaces, _ := m["supportedInterfaces"].([]any)
-	if len(ifaces) == 0 {
-		m["supportedInterfaces"] = []any{map[string]any{"url": own, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}}
-	} else {
-		first, ok := ifaces[0].(map[string]any)
+	kept := make([]any, 0, len(ifaces))
+	for _, it := range ifaces {
+		im, ok := it.(map[string]any)
 		if !ok {
-			return nil, false
+			continue
 		}
-		raw, _ := first["url"].(string)
+		raw, isStr := im["url"].(string)
+		if im["url"] != nil && !isStr {
+			continue
+		}
 		if raw == "" {
-			first["url"] = own
-		} else {
-			u, err := url.Parse(raw)
-			if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, base.Host) || u.User != nil {
-				return nil, false
-			}
+			im["url"] = own
+			kept = append(kept, im)
+			continue
 		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, base.Host) || u.User != nil ||
+			u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.Path != ownPath {
+			continue
+		}
+		kept = append(kept, im)
+	}
+	if len(kept) == 0 {
+		kept = []any{map[string]any{"url": own, "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}}
+	}
+	m["supportedInterfaces"] = kept
+	if !validSkills(m["skills"]) {
+		return nil, false
 	}
 	if caps, ok := m["capabilities"].(map[string]any); ok {
 		exts, _ := caps["extensions"].([]any)
@@ -98,6 +124,27 @@ func sanitizeCard(s, realmPath, publicURL string) ([]byte, bool) {
 		return nil, false
 	}
 	return bytes.TrimRight(buf.Bytes(), "\n"), true
+}
+
+// validSkills checks the skills array's shape.
+func validSkills(v any) bool {
+	skills, ok := v.([]any)
+	if !ok || len(skills) > maxSkills {
+		return false
+	}
+	for _, sk := range skills {
+		sm, ok := sk.(map[string]any)
+		if !ok {
+			return false
+		}
+		for k, max := range map[string]int{"id": maxSkillID, "name": maxSkillName, "description": maxSkillDescription} {
+			str, ok := sm[k].(string)
+			if !ok || strings.TrimSpace(str) == "" || utf8.RuneCountInString(str) > max {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func walkStrings(v any) any {

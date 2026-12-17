@@ -2,6 +2,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -20,8 +21,9 @@ const wellKnown = "/.well-known/agent-card.json"
 
 // GET limits (R2 finding 4).
 const (
-	GetPerMin  = 120             // GET requests per minute per client key
-	healthzTTL = 5 * time.Second // /healthz answers from cache this long
+	GetPerMin      = 120             // GET requests per minute per client key
+	healthzTTL     = 5 * time.Second // /healthz answers from cache this long
+	healthzTimeout = 5 * time.Second // one health check's chain call
 )
 
 // Server holds the gateway's dependencies.
@@ -93,11 +95,12 @@ func (s *Server) Handler() http.Handler {
 }
 
 // limitGET rate-limits GET and HEAD requests outside /mcp/ and /a2a/ (those
-// have their own limiters).
+// have their own limiters) and /healthz (cached; Fly's health check must not
+// be starved by a GET flood).
 func (s *Server) limitGET(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
-			!strings.HasPrefix(r.URL.Path, "/mcp/") && !strings.HasPrefix(r.URL.Path, "/a2a/") &&
+			!strings.HasPrefix(r.URL.Path, "/mcp/") && !strings.HasPrefix(r.URL.Path, "/a2a/") && r.URL.Path != "/healthz" &&
 			!s.getLim.Allow(ratelimit.ClientKey(r, s.TrustFlyClientIP)) {
 			w.Header().Set("Retry-After", "30")
 			writeErr(w, http.StatusTooManyRequests, "rate limit: 120 requests per minute")
@@ -172,18 +175,27 @@ func (s *Server) resolve(w http.ResponseWriter, r *http.Request, realm string) (
 	return cards.Card{}, false
 }
 
-// healthz checks the chain at most once per healthzTTL.
+// healthz checks the chain at most once per healthzTTL, on a detached
+// context (a caller hanging up can't fail the check). A cancelled-context
+// error is never cached.
 func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
 	cors(w)
 	s.hmu.Lock()
 	defer s.hmu.Unlock()
 	now := s.now()
 	if !s.health.present || now.Sub(s.health.at) >= healthzTTL || now.Before(s.health.at) {
-		network, err := s.Chain.Status(r.Context())
-		if err != nil {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), healthzTimeout)
+		network, err := s.Chain.Status(ctx)
+		cancel()
+		switch {
+		case errors.Is(err, context.Canceled):
+			s.Log.Warn("healthz cancelled", "err", err)
+			writeErr(w, http.StatusServiceUnavailable, "health check cancelled")
+			return
+		case err != nil:
 			s.Log.Warn("healthz failed", "err", err)
 			s.health = healthCache{at: now, status: http.StatusBadGateway, body: map[string]string{"error": "chain unreachable"}, present: true}
-		} else {
+		default:
 			s.health = healthCache{at: now, status: http.StatusOK, body: map[string]any{"ok": true, "chainId": network}, present: true}
 		}
 	}

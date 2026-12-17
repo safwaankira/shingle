@@ -166,21 +166,31 @@ func main() {
 	case <-ctx.Done():
 	}
 	log.Info("shutting down")
+	// HTTP shutdown and worker drain run at the same time, inside one
+	// deadline under Fly's kill_timeout (120 s, set in fly.toml).
+	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	httpDone := make(chan struct{})
+	go func() {
+		if err := hs.Shutdown(sctx); err != nil {
+			log.Warn("http shutdown", "err", err)
+		}
+		close(httpDone)
+	}()
 	if workerDone != nil {
 		select {
 		case <-workerDone:
-		case <-time.After(2 * time.Minute):
+		case <-sctx.Done():
 			log.Warn("worker did not stop in time")
 		}
 	}
-	sctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	if err := hs.Shutdown(sctx); err != nil {
-		log.Warn("http shutdown", "err", err)
-	}
+	<-httpDone
 	flush(log, capsStore)
 	log.Info("stopped")
 }
+
+// shutdownTimeout bounds the graceful stop (Fly kill_timeout is 120 s).
+const shutdownTimeout = 110 * time.Second
 
 func flush(log *slog.Logger, cp *caps.Caps) {
 	if cp == nil {

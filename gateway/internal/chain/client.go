@@ -202,6 +202,35 @@ func (c *Client) LatestHeight(ctx context.Context) (int64, error) {
 	return h, nil
 }
 
+// BlockTime returns the header time of the block at height (RPC `block`).
+func (c *Client) BlockTime(ctx context.Context, height int64) (time.Time, error) {
+	req := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "block", "params": map[string]any{"height": strconv.FormatInt(height, 10)}}
+	b, _ := json.Marshal(req)
+	body, status, err := c.do(ctx, http.MethodPost, c.RPC, b)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if status != http.StatusOK {
+		return time.Time{}, fmt.Errorf("rpc: block status %d", status)
+	}
+	var out struct {
+		Result struct {
+			BlockMeta struct {
+				Header struct {
+					Time time.Time `json:"time"`
+				} `json:"header"`
+			} `json:"block_meta"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return time.Time{}, fmt.Errorf("rpc: bad block json: %w", err)
+	}
+	if out.Result.BlockMeta.Header.Time.IsZero() {
+		return time.Time{}, fmt.Errorf("rpc: block %d has no time", height)
+	}
+	return out.Result.BlockMeta.Header.Time, nil
+}
+
 func (c *Client) abciQuery(ctx context.Context, path, data string) (string, error) {
 	req := map[string]any{
 		"jsonrpc": "2.0", "id": 1, "method": "abci_query",

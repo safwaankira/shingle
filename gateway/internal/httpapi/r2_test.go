@@ -49,11 +49,11 @@ func TestGETRateLimited(t *testing.T) {
 			t.Fatalf("request %d limited", i+1)
 		}
 	}
-	if w := get(h, "/healthz"); w.Code != http.StatusTooManyRequests {
+	if w := get(h, "/card/gno.land/r/nobody/x"); w.Code != http.StatusTooManyRequests {
 		t.Fatalf("request %d: status %d, want 429", GetPerMin+1, w.Code)
 	}
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	r := httptest.NewRequest(http.MethodGet, "/card/gno.land/r/nobody/x", nil)
 	r.RemoteAddr = "198.51.100.200:1"
 	h.ServeHTTP(w, r)
 	if w.Code == http.StatusTooManyRequests {

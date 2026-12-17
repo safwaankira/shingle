@@ -1,7 +1,8 @@
 // Package caps holds the hard spending caps for the operator key and the
 // drafting model. Every check runs before anything is signed or any model is
 // called. Counters are persisted to a JSON file so a restart does not reset
-// them; only the per-IP draft limit lives in memory.
+// them; only the per-IP draft limit lives in memory (a bounded O(1)
+// ratelimit.Limiter keyed like the request limiter: IPv4, or IPv6 /64).
 package caps
 
 import (
@@ -12,6 +13,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/safwaankira/shingle/gateway/internal/ratelimit"
 )
 
 // Limits (SPEC decision 2 and 8; T07 and T07-fix briefs). One draft costs
@@ -44,7 +47,7 @@ type Caps struct {
 	path string
 	now  func() time.Time
 	st   State
-	ips  map[string][]time.Time
+	ips  *ratelimit.Limiter
 }
 
 // Open loads dir/caps.json, creating dir and the file if missing. A file that
@@ -57,7 +60,8 @@ func Open(dir string, now func() time.Time) (*Caps, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("caps: state dir: %w", err)
 	}
-	c := &Caps{path: filepath.Join(dir, "caps.json"), now: now, ips: map[string][]time.Time{}}
+	c := &Caps{path: filepath.Join(dir, "caps.json"), now: now,
+		ips: &ratelimit.Limiter{Limit: DraftsPerIPHour, Window: time.Hour, MaxKeys: maxIPs, Now: now}}
 	b, err := os.ReadFile(c.path)
 	switch {
 	case err == nil:
@@ -262,44 +266,23 @@ func (c *Caps) AddModel(nano int64) error {
 	return c.save()
 }
 
-// AllowDraftIP records one draft request from ip, refusing the 11th within
-// an hour. In memory only.
+// AllowDraftIP takes one of ip's draft slots (DraftsPerIPHour per hour,
+// refilled continuously). In memory only.
 func (c *Caps) AllowDraftIP(ip string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	now := c.now()
-	cut := now.Add(-time.Hour)
-	if len(c.ips) >= maxIPs {
-		for k, ts := range c.ips {
-			if len(ts) == 0 || !ts[len(ts)-1].After(cut) {
-				delete(c.ips, k)
-			}
-		}
-	}
-	ts := c.ips[ip]
-	keep := ts[:0]
-	for _, t := range ts {
-		if t.After(cut) {
-			keep = append(keep, t)
-		}
-	}
-	if len(keep) >= DraftsPerIPHour {
-		c.ips[ip] = keep
+	if !c.ips.Allow(ratelimit.Key(ip)) {
 		return fmt.Errorf("%w: %d draft requests per IP per hour", ErrCap, DraftsPerIPHour)
 	}
-	c.ips[ip] = append(keep, now)
 	return nil
 }
 
-// ReleaseDraftIP gives back the newest per-IP slot taken by AllowDraftIP,
-// for a draft request that sent no tx.
+// ReleaseDraftIP gives back a slot taken by AllowDraftIP, for a draft
+// request that sent no tx. A key that is back to full is dropped.
 func (c *Caps) ReleaseDraftIP(ip string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if ts := c.ips[ip]; len(ts) > 0 {
-		c.ips[ip] = ts[:len(ts)-1]
-	}
+	c.ips.Refund(ratelimit.Key(ip))
 }
+
+// draftIPKeys is the number of keys the per-IP draft limiter holds.
+func (c *Caps) draftIPKeys() int { return c.ips.Len() }
 
 // Snapshot returns the current counters (daily ones rolled to today).
 func (c *Caps) Snapshot() State {

@@ -102,6 +102,8 @@ type Signer struct {
 	mu   sync.Mutex
 	priv secp256k1.PrivKeySecp256k1
 	addr crypto.Address
+
+	signFn func(msg vmmsg.MsgCall, gasWanted, feeUgnot int64, accNum, seq uint64) ([]byte, error) // test seam; nil = sign
 }
 
 // New derives the key from mnemonic (BIP44 m/44'/118'/0'/0/0, as gnokey).
@@ -164,8 +166,6 @@ func (s *Signer) callInner(ctx context.Context, pkgPath, fn string, args []strin
 	if remaining <= 0 {
 		return Result{}, false, errors.New("signer: no GNOT left in today's budget")
 	}
-	simDeposit := min(remaining, simMaxDeposit)
-
 	accNum, seq, err := s.account(ctx)
 	if err != nil {
 		return Result{}, false, err
@@ -174,11 +174,17 @@ func (s *Signer) callInner(ctx context.Context, pkgPath, fn string, args []strin
 	if err != nil {
 		return Result{}, false, err
 	}
+	// The simulation's own fee comes out of the deposit budget first.
+	simFee := fee(simulateGas, gp, 1)
+	simDeposit := min(remaining-simFee, simMaxDeposit)
+	if simDeposit <= 0 {
+		return Result{}, false, errors.New("signer: not enough GNOT left in today's budget")
+	}
 	msg := vmmsg.MsgCall{Caller: s.addr, PkgPath: pkgPath, Func: fn, Args: args,
 		MaxDeposit: std.Coins{std.NewCoin("ugnot", simDeposit)}}
 
 	// Pass 1: simulate to learn gas used and storage deposit.
-	simTx, err := s.sign(msg, simulateGas, fee(simulateGas, gp, 1), accNum, seq)
+	simTx, err := s.signTx(msg, simulateGas, simFee, accNum, seq)
 	if err != nil {
 		return Result{}, false, err
 	}
@@ -203,8 +209,9 @@ func (s *Signer) callInner(ctx context.Context, pkgPath, fn string, args []strin
 	if err := s.Budget.SpendOperatorTx(draft, worst); err != nil {
 		return Result{}, false, err
 	}
-	tx, err := s.sign(msg, gasWanted, f, accNum, seq)
+	tx, err := s.signTx(msg, gasWanted, f, accNum, seq)
 	if err != nil {
+		s.Budget.ReleaseOperatorTx(draft, worst)
 		return Result{}, false, err
 	}
 	res, err := s.broadcast(ctx, tx)
@@ -234,6 +241,13 @@ func fee(gasWanted int64, gp std.GasPrice, mult int64) int64 {
 	}
 	units := (gasWanted + gp.Gas - 1) / gp.Gas
 	return units * gp.Price.Amount * mult
+}
+
+func (s *Signer) signTx(msg vmmsg.MsgCall, gasWanted, feeUgnot int64, accNum, seq uint64) ([]byte, error) {
+	if s.signFn != nil {
+		return s.signFn(msg, gasWanted, feeUgnot, accNum, seq)
+	}
+	return s.sign(msg, gasWanted, feeUgnot, accNum, seq)
 }
 
 func (s *Signer) sign(msg vmmsg.MsgCall, gasWanted, feeUgnot int64, accNum, seq uint64) ([]byte, error) {

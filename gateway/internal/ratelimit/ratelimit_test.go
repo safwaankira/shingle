@@ -82,3 +82,36 @@ func BenchmarkAllowFull(b *testing.B) {
 		l.Allow(fmt.Sprint(i % (2 * MaxKeys)))
 	}
 }
+
+// R2 round 2, finding 4: on a full table, an idle key within the oldest
+// TailWindow keys is evicted even when the very oldest key is still active.
+func TestSaturationTailWindow(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	l := &Limiter{PerMin: 60, MaxKeys: 20, Now: func() time.Time { return now }}
+	for i := 0; i < 60; i++ {
+		l.Allow("hot")
+	}
+	for i := 0; i < 19; i++ {
+		l.Allow(fmt.Sprintf("k%d", i))
+	}
+	now = now.Add(5 * time.Second) // k* are full again; "hot" is not
+	if !l.Allow("new") {
+		t.Fatal("new key refused although idle keys sit in the tail")
+	}
+	if l.Allow("hot") && l.Len() != 20 {
+		t.Fatalf("len %d", l.Len())
+	}
+	if _, ok := l.items["hot"]; !ok {
+		t.Fatal("the active oldest key was evicted")
+	}
+}
+
+// Refund drops a bucket that is full again.
+func TestRefundDropsFullBucket(t *testing.T) {
+	l := &Limiter{Limit: 10, Window: time.Hour}
+	l.Allow("a")
+	l.Refund("a")
+	if l.Len() != 0 {
+		t.Fatalf("len %d", l.Len())
+	}
+}

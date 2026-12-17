@@ -62,6 +62,14 @@ type upstream struct {
 	srv     *httptest.Server
 	mu      sync.Mutex
 	queries []string
+	rpc     map[string][]byte
+}
+
+// set replaces one upstream answer (key "path|data", or "block|<height>").
+func (u *upstream) set(key string, v []byte) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.rpc[key] = v
 }
 
 func newUpstream(t *testing.T) *upstream {
@@ -87,6 +95,7 @@ func newUpstream(t *testing.T) *upstream {
 	for i, s := range allStates {
 		rpc["vm/qeval|"+reg+".TaskJSON("+strconv.Itoa(100+i)+")"] = qstr(taskJSON(100+i, s, "why "+s))
 	}
+	u.rpc = rpc
 	notFound := fixture(t, "qrender_pkg_not_found_mainnet.json")
 	help := fixture(t, "help_wugnot.json")
 	helpBlog := fixture(t, "help_blog.json")
@@ -110,15 +119,19 @@ func newUpstream(t *testing.T) *upstream {
 		}
 		var req struct {
 			Method string
-			Params struct{ Path, Data string }
+			Params struct{ Path, Data, Height string }
 		}
 		json.NewDecoder(r.Body).Decode(&req)
 		d, _ := base64.StdEncoding.DecodeString(req.Params.Data)
 		key := req.Params.Path + "|" + string(d)
+		if req.Method != "abci_query" {
+			key = req.Method + "|" + req.Params.Height
+		}
 		u.mu.Lock()
 		u.queries = append(u.queries, key)
+		f, ok := u.rpc[key]
 		u.mu.Unlock()
-		if f, ok := rpc[key]; ok {
+		if ok {
 			w.Write(f)
 			return
 		}
@@ -145,6 +158,11 @@ func (f *fakeSigner) Call(ctx context.Context, fn string, args ...string) (signe
 }
 
 func newGateway(t *testing.T, sg TxSender) (*httptest.Server, *upstream) {
+	gw, up, _ := newGatewayH(t, sg)
+	return gw, up
+}
+
+func newGatewayH(t *testing.T, sg TxSender) (*httptest.Server, *upstream, *Handler) {
 	up := newUpstream(t)
 	c := &chain.Client{RPC: up.srv.URL, Gnoweb: up.srv.URL, ChainID: "onyx-1", Registry: reg, HTTP: up.srv.Client()}
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
@@ -161,7 +179,7 @@ func newGateway(t *testing.T, sg TxSender) (*httptest.Server, *upstream) {
 	api := &httpapi.Server{Chain: c, Resolver: res, Log: log, A2A: h}
 	gw := httptest.NewServer(api.Handler())
 	t.Cleanup(gw.Close)
-	return gw, up
+	return gw, up, h
 }
 
 type rpcResp struct {

@@ -50,6 +50,11 @@ const (
 	RatePerMin = 60
 	maxLocal   = 1000
 	listMax    = 50
+	// MaxDraftAge: a realm whose card is a community DRAFT may be re-drafted
+	// only once that draft is older than this.
+	MaxDraftAge = 7 * 24 * time.Hour
+	// maxTaskPages bounds the draft gate's task scan (50 tasks a page).
+	maxTaskPages = 200
 )
 
 // JSON-RPC and A2A error codes (A2A v1.0 spec §8.2 / a2a.proto).
@@ -114,6 +119,18 @@ type Handler struct {
 	local   map[string]Task
 	order   []string
 	ctxs    map[uint64]string // draft task id -> caller's contextId
+
+	// Draft requests run one at a time (draftSem); a duplicate for a realm
+	// that is already in flight waits for and shares the first call's task.
+	draftSem chan struct{}
+	flights  map[string]*flight
+}
+
+// flight is one in-flight draft request for a realm path.
+type flight struct {
+	done chan struct{}
+	task Task
+	err  *rpcError
 }
 
 // CORS for the MCP and A2A endpoints.
@@ -204,6 +221,8 @@ func (h *Handler) init() {
 		}
 		h.limiter = &ratelimit.Limiter{PerMin: RatePerMin, Now: func() time.Time { return h.Now() }}
 		h.local = map[string]Task{}
+		h.draftSem = make(chan struct{}, 1)
+		h.flights = map[string]*flight{}
 	})
 }
 
@@ -436,7 +455,10 @@ func (h *Handler) runTool(ctx context.Context, realm string, card cards.Card, to
 	return map[string]any{"task": t}, nil
 }
 
-// draft sends RequestDraft with the operator key and returns the on-chain task.
+// draft sends RequestDraft with the operator key and returns the on-chain
+// task. The whole path (gate, per-IP slot, signer) is serialized: one draft
+// request is in flight at a time, and a duplicate for a realm already in
+// flight gets the first call's task (or error) instead of a second tx.
 func (h *Handler) draft(ctx context.Context, r *http.Request, ctxID string, args json.RawMessage) (any, *rpcError) {
 	if h.Signer == nil || h.Drafts == nil {
 		return nil, &rpcError{CodeUnsupportedOp, "draft_card is not enabled on this gateway"}
@@ -447,52 +469,108 @@ func (h *Handler) draft(ctx context.Context, r *http.Request, ctxID string, args
 	if err := json.Unmarshal(args, &a); err != nil || !cards.ValidPath(a.RealmPath) {
 		return nil, &rpcError{CodeInvalidParams, `args.realmPath must be a realm path such as "gno.land/r/gnoland/blog"`}
 	}
+	h.mu.Lock()
+	if f := h.flights[a.RealmPath]; f != nil {
+		h.mu.Unlock()
+		select {
+		case <-f.done:
+		case <-ctx.Done():
+			return nil, &rpcError{CodeInternal, "request cancelled"}
+		}
+		if f.err != nil {
+			return nil, f.err
+		}
+		t := copyTask(f.task)
+		if ctxID != "" {
+			t.ContextID = ctxID
+		}
+		t.Metadata["existing"] = true
+		return map[string]any{"task": t}, nil
+	}
+	f := &flight{done: make(chan struct{})}
+	h.flights[a.RealmPath] = f
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.flights, a.RealmPath)
+		h.mu.Unlock()
+		close(f.done)
+	}()
+
+	select {
+	case h.draftSem <- struct{}{}:
+	case <-ctx.Done():
+		f.err = &rpcError{CodeInternal, "request cancelled"}
+		return nil, f.err
+	}
+	defer func() { <-h.draftSem }()
+
+	f.task, f.err = h.draftLocked(ctx, r, ctxID, a.RealmPath)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return map[string]any{"task": copyTask(f.task)}, nil
+}
+
+// draftLocked runs under draftSem.
+func (h *Handler) draftLocked(ctx context.Context, r *http.Request, ctxID, path string) (Task, *rpcError) {
 	// Gates: nothing below spends a slot, a cap or a tx.
-	if open, ok, rerr := h.draftGate(ctx, a.RealmPath); rerr != nil {
-		return nil, rerr
+	if open, ok, rerr := h.draftGate(ctx, path); rerr != nil {
+		return Task{}, rerr
 	} else if ok {
 		if ctxID != "" {
 			open.ContextID = ctxID
 		}
 		open.Metadata["existing"] = true
-		return map[string]any{"task": open}, nil
+		return open, nil
 	}
 	ip := h.clientIP(r)
 	if err := h.Drafts.AllowDraftIP(ip); err != nil {
-		return nil, &rpcError{CodeServer, err.Error()}
+		return Task{}, &rpcError{CodeServer, err.Error()}
 	}
-	res, err := h.Signer.Call(ctx, draftFunction, a.RealmPath)
+	res, err := h.Signer.Call(ctx, draftFunction, path)
 	if err != nil {
-		h.Log.Warn("draft request failed", "realm", a.RealmPath, "err", err)
+		h.Log.Warn("draft request failed", "realm", path, "err", err)
 		if errors.Is(err, signer.ErrNotSent) {
 			h.Drafts.ReleaseDraftIP(ip)
 		}
 		if errors.Is(err, caps.ErrCap) {
-			return nil, &rpcError{CodeServer, capMessage(err)}
+			return Task{}, &rpcError{CodeServer, capMessage(err)}
 		}
-		return nil, &rpcError{CodeInternal, "draft request refused by the chain or the gateway; try again later"}
+		return Task{}, &rpcError{CodeInternal, "draft request refused by the chain or the gateway; try again later"}
 	}
 	id, err := signer.ParseUint64(res.Data)
 	if err != nil {
-		return nil, &rpcError{CodeInternal, "draft request sent (tx " + res.Hash + ") but its task id is unreadable"}
+		return Task{}, &rpcError{CodeInternal, "draft request sent (tx " + res.Hash + ") but its task id is unreadable"}
 	}
-	h.Log.Info("draft requested", "task", id, "realm", a.RealmPath, "hash", res.Hash)
+	h.Log.Info("draft requested", "task", id, "realm", path, "hash", res.Hash)
 	t, found, err := h.chainTask(ctx, id)
 	if err != nil || !found {
 		t = Task{ID: strconv.FormatUint(id, 10), Status: Status{State: "TASK_STATE_SUBMITTED"},
-			Metadata: map[string]any{"skill": worker.DraftCardSkill, "realmPath": a.RealmPath, "registry": h.Registry}}
+			Metadata: map[string]any{"skill": worker.DraftCardSkill, "realmPath": path, "registry": h.Registry}}
 	}
 	if ctxID != "" {
 		h.rememberCtx(id, ctxID)
 	}
 	t.ContextID = h.contextFor(id)
 	t.Metadata["txHash"] = res.Hash
-	return map[string]any{"task": t}, nil
+	return t, nil
+}
+
+// copyTask copies t with its own Metadata map.
+func copyTask(t Task) Task {
+	m := make(map[string]any, len(t.Metadata)+1)
+	for k, v := range t.Metadata {
+		m[k] = v
+	}
+	t.Metadata = m
+	return t
 }
 
 // draftGate refuses a draft for a realm that is not live on chain, has no
-// callable non-admin function, or already has a VERIFIED or APPROVED card.
-// If an open draft_card task exists for the path it is returned (ok = true).
+// callable non-admin function, already has a VERIFIED or APPROVED card, or
+// has a DRAFT card younger than MaxDraftAge. If an open draft_card task exists
+// for the path it is returned (ok = true). Every task is scanned (paged).
 func (h *Handler) draftGate(ctx context.Context, path string) (Task, bool, *rpcError) {
 	status, err := h.Chain.PkgStatus(ctx, path)
 	if err != nil && !chain.IsChainError(err) {
@@ -523,14 +601,44 @@ func (h *Handler) draftGate(ctx context.Context, path string) (Task, bool, *rpcE
 	case card.Trust == cards.Verified || card.Trust == cards.Approved:
 		return Task{}, false, &rpcError{CodeInvalidParams, "realm already has a " + card.Trust + " card; no draft needed"}
 	}
-	ts, err := worker.ListTasks(ctx, h.Chain, h.Registry, 0, listMax)
-	if err != nil {
-		h.Log.Warn("draft gate: list tasks failed", "err", err)
-		return Task{}, false, &rpcError{CodeInternal, "chain query failed"}
+	var lastDone int64 // newest completion height of a draft_card task for path
+	for page := 0; ; page++ {
+		if page == maxTaskPages {
+			h.Log.Warn("draft gate: task scan hit the page cap", "pages", page)
+			return Task{}, false, &rpcError{CodeInternal, "task list too long to scan"}
+		}
+		ts, err := worker.ListTasks(ctx, h.Chain, h.Registry, page*listMax, listMax)
+		if err != nil {
+			h.Log.Warn("draft gate: list tasks failed", "err", err)
+			return Task{}, false, &rpcError{CodeInternal, "chain query failed"}
+		}
+		for _, ct := range ts {
+			if ct.Skill != worker.DraftCardSkill || ct.Input != path {
+				continue
+			}
+			if !terminal[ct.State] {
+				return h.toA2A(ctx, ct), true, nil
+			}
+			if ct.State == stateCompleted && ct.UpdatedHeight > lastDone {
+				lastDone = ct.UpdatedHeight
+			}
+		}
+		if len(ts) < listMax {
+			break
+		}
 	}
-	for _, ct := range ts {
-		if ct.Skill == worker.DraftCardSkill && ct.Input == path && !terminal[ct.State] {
-			return h.toA2A(ctx, ct), true, nil
+	if card.Trust == cards.Draft {
+		if lastDone == 0 {
+			return Task{}, false, &rpcError{CodeInvalidParams, "realm already has a DRAFT card; no new draft needed"}
+		}
+		at, err := h.Chain.BlockTime(ctx, lastDone)
+		if err != nil {
+			h.Log.Warn("draft gate: block time failed", "height", lastDone, "err", err)
+			return Task{}, false, &rpcError{CodeInternal, "chain query failed"}
+		}
+		if age := h.Now().Sub(at); age < MaxDraftAge {
+			return Task{}, false, &rpcError{CodeInvalidParams, "realm already has a DRAFT card from " +
+				at.UTC().Format("2006-01-02") + "; a new draft is allowed once it is 7 days old"}
 		}
 	}
 	return Task{}, false, nil
@@ -633,10 +741,11 @@ func (h *Handler) listTasks(ctx context.Context, realm string, raw json.RawMessa
 	}
 	out := make([]Task, 0, len(ts))
 	for _, ct := range ts {
-		t := h.toA2A(ctx, ct)
-		if p.Status == "" || t.Status.State == p.Status {
-			out = append(out, t)
+		// Filter on the raw state first: toA2A may resolve a card.
+		if p.Status != "" && ct.State != p.Status {
+			continue
 		}
+		out = append(out, h.toA2A(ctx, ct))
 	}
 	next := ""
 	if more {
