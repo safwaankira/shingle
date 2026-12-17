@@ -125,6 +125,10 @@ Flows:
 - 2026-12-17 — Mainnet: r/shingle/v0 live (height 2337818); barkeep not yet sent (deploy job ended early) → T07-fix.
 - 2026-12-17 — T07 round 1 — score 8.5 — A2A + signer (tm2 direct, 11.5 MB binary, strict 5-func allow-list) + worker + persisted caps; live onyx-1 draft of r/gnoland/blog COMPLETED in 36 s, 11 skills all valid; NEAR AI Cloud gemini-2.5-flash-lite $0.000834; 1.44 GNOT per draft. Fixes: drop Admin/Mod funcs in code, GNOT cap 10/day, stale WORKING recovery, chain error messages.
 - 2026-12-17 — R2 (gateway) — Teammate score 5/10: 4 high (signed pre-cap simulation tx w/ 100 GNOT max deposit; draft-slot draining with fake realms; limiter DoS + IPv6 bypass; unlimited GET amplification), 5 medium, 1 low → tasks/R2-fix.md, then T08.
+- 2026-12-17 — R2-fix — all 10 reproduced and fixed with tests (26c9126, 0b38822, d747f25). Open: gov/dao draft failed validation (model copies param docs) → drop `doc` from params (T09 pre-step); allow `gno.land` token in drafts.
+- 2026-12-17 — T08 round 1 — install page + per-realm painted SVG sign; cached paste→sign 15–27 ms, uncached 0.85–1.9 s; JS+CSS 13.5 KB; Claude Desktop steps from support.claude.com/en/articles/11175166 (Connectors → + Add → Add custom connector). frontend-design skill wasn't installed (rules followed). Teammate R2 round 2 + Not-boring scores pending.
+- 2026-12-17 — Mainnet: all three packages live (barkeep at height 2338973, ~55 min approval). Balance 35.89 GNOT. Realm caps 5 drafts/day → launch drafts: 5 today, 6th after UTC rollover.
+- 2026-12-17 — R2 round 2 — safety 7/10 (concurrent draft race, healthz poisoning, limiter tail, draft-ip map, supportedInterfaces[1:]); Not-boring FAILED (impact 6, screenshot 6, theme 7, clarity 6: centred template hero, sign below fold, duplicate pill, Kalam on controls) → tasks/R3-polish.md (final round), then T09.
 
 ## Open questions for the user
 - Mainnet GNOT: ~20 GNOT to g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9.
