@@ -2,3 +2,9 @@
 *.key
 .env
 node_modules/
+gnokey-home/
+gateway/.env.local
+.env.local
+state/
+toolchain/
+gopath/
