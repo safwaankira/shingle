@@ -29,6 +29,7 @@ import (
 	"github.com/safwaankira/shingle/gateway/internal/cards"
 	"github.com/safwaankira/shingle/gateway/internal/chain"
 	"github.com/safwaankira/shingle/gateway/internal/httpapi"
+	"github.com/safwaankira/shingle/gateway/internal/mcp"
 )
 
 func env(k, def string) string {
@@ -51,7 +52,11 @@ func main() {
 	}
 	res := cards.New(c)
 	res.Log = log
-	srv := &httpapi.Server{Chain: c, Resolver: res, Log: log}
+	mcpH := &mcp.Handler{
+		Chain: c, Resolver: res, PublicURL: res.PublicURL, Log: log,
+		TrustFlyClientIP: os.Getenv("FLY_APP_NAME") != "",
+	}
+	srv := &httpapi.Server{Chain: c, Resolver: res, Log: log, MCP: mcpH}
 
 	addr := ":" + env("PORT", "8080")
 	hs := &http.Server{
