@@ -124,6 +124,7 @@ Flows:
 - 2026-12-17 — T06 round 1 — score 9.0 — MCP endpoint per realm (go-sdk v1.9.1), no signing/broadcast code at all, live `claude -p` on onyx-1 read Barkeep's menu and returned an unsigned Order tx + gnokey command + gnoweb link.
 - 2026-12-17 — Mainnet: r/shingle/v0 live (height 2337818); barkeep not yet sent (deploy job ended early) → T07-fix.
 - 2026-12-17 — T07 round 1 — score 8.5 — A2A + signer (tm2 direct, 11.5 MB binary, strict 5-func allow-list) + worker + persisted caps; live onyx-1 draft of r/gnoland/blog COMPLETED in 36 s, 11 skills all valid; NEAR AI Cloud gemini-2.5-flash-lite $0.000834; 1.44 GNOT per draft. Fixes: drop Admin/Mod funcs in code, GNOT cap 10/day, stale WORKING recovery, chain error messages.
+- 2026-12-17 — R2 (gateway) — Teammate score 5/10: 4 high (signed pre-cap simulation tx w/ 100 GNOT max deposit; draft-slot draining with fake realms; limiter DoS + IPv6 bypass; unlimited GET amplification), 5 medium, 1 low → tasks/R2-fix.md, then T08.
 
 ## Open questions for the user
 - Mainnet GNOT: ~20 GNOT to g1ppcdzc7kqr9wwrx38xlqyzcfzykw5c93kmzfe9.
